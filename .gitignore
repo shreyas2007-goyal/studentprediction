@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+penv/
+venv/
+.env
+*.db
+!database/predictions.db
+database/*.db-journal
+reports/*.pdf
+reports/*.xlsx
