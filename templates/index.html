@@ -1,0 +1,1456 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Student Performance Prediction & Early Warning System</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            50: '#EEF2FF', 100: '#E0E7FF', 500: '#6366F1', 600: '#4F46E5', 700: '#4338CA', 900: '#1E1B4B'
+                        },
+                        dark: {
+                            bg: '#090D16', surface: '#0F172A', card: '#131D33', border: 'rgba(255, 255, 255, 0.08)'
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+    <!-- Font Awesome -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <!-- Plotly.js -->
+    <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+    <style>
+        body { font-family: 'Inter', sans-serif; background-color: #090D16; color: #F1F5F9; }
+        .glass-panel { background: rgba(19, 29, 51, 0.7); backdrop-filter: blur(16px); border: 1px solid rgba(255, 255, 255, 0.07); }
+        .glass-card { background: rgba(15, 23, 42, 0.85); backdrop-filter: blur(12px); border: 1px solid rgba(255, 255, 255, 0.08); }
+        .nav-active { background: linear-gradient(90deg, rgba(79, 70, 229, 0.25) 0%, rgba(99, 102, 241, 0.05) 100%); border-left: 3px solid #6366F1; color: #818CF8 !important; font-weight: 600; }
+        .glow-hover:hover { box-shadow: 0 0 25px -5px rgba(99, 102, 241, 0.3); border-color: rgba(99, 102, 241, 0.4); }
+        /* Custom scrollbar */
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: #090D16; }
+        ::-webkit-scrollbar-thumb { background: #1E293B; border-radius: 9999px; }
+        ::-webkit-scrollbar-thumb:hover { background: #334155; }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col antialiased selection:bg-brand-500 selection:text-white">
+
+    <!-- TOP HEADER -->
+    <header class="h-16 border-b border-white/10 glass-panel sticky top-0 z-50 flex items-center justify-between px-6">
+        <div class="flex items-center space-x-4">
+            <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-brand-600 to-indigo-400 flex items-center justify-center shadow-lg shadow-brand-500/20">
+                <i class="fa-solid fa-graduation-cap text-lg text-white"></i>
+            </div>
+            <div>
+                <h1 class="text-base font-bold tracking-tight text-white flex items-center gap-2">
+                    Student Performance & Early Warning System
+                    <span class="text-[10px] uppercase tracking-wider font-semibold px-2 py-0.5 rounded-full bg-brand-500/20 text-brand-300 border border-brand-500/30">v2.0 Pro</span>
+                </h1>
+                <p class="text-xs text-slate-400">Institutional Machine Learning Analytics & Fairness Auditing Engine</p>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-4">
+            <!-- Active Cohort Switcher -->
+            <div class="flex items-center space-x-2 bg-slate-900/80 border border-white/10 rounded-lg px-3 py-1.5">
+                <i class="fa-solid fa-database text-brand-400 text-xs"></i>
+                <span class="text-xs font-medium text-slate-300">Cohort:</span>
+                <select id="headerCohortSelect" onchange="switchDataset(this.value)" class="bg-transparent text-xs font-semibold text-white focus:outline-none cursor-pointer">
+                    <option value="Mathematics" class="bg-slate-900 text-white">Mathematics (395 records)</option>
+                    <option value="Portuguese" class="bg-slate-900 text-white">Portuguese (649 records)</option>
+                </select>
+            </div>
+
+            <!-- Download Official PDF -->
+            <a href="/api/export/pdf" class="text-xs bg-indigo-600 hover:bg-indigo-500 text-white font-medium px-3.5 py-1.5 rounded-lg transition-all duration-200 flex items-center gap-2 shadow-sm shadow-indigo-500/20">
+                <i class="fa-solid fa-file-pdf"></i> Official PDF Report
+            </a>
+
+            <!-- Download Excel -->
+            <a href="/api/export/excel" class="text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 border border-white/10 font-medium px-3 py-1.5 rounded-lg transition flex items-center gap-2">
+                <i class="fa-solid fa-file-excel text-emerald-400"></i> Excel Export
+            </a>
+        </div>
+    </header>
+
+    <div class="flex-1 flex overflow-hidden">
+        <!-- SIDEBAR NAVIGATION -->
+        <aside class="w-64 border-r border-white/10 glass-panel flex flex-col justify-between overflow-y-auto">
+            <div class="py-4 space-y-1 px-3">
+                <div class="px-3 pb-2 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Academic Modules</div>
+                <button onclick="nav('dashboard')" id="nav-dashboard" class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-xs text-slate-300 hover:text-white hover:bg-white/5 transition nav-active">
+                    <i class="fa-solid fa-chart-pie w-4 text-center"></i> 1. Executive Dashboard
+                </button>
+                <button onclick="nav('datasets')" id="nav-datasets" class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-xs text-slate-300 hover:text-white hover:bg-white/5 transition">
+                    <i class="fa-solid fa-folder-tree w-4 text-center"></i> 2. Cohort Datasets
+                </button>
+                <button onclick="nav('cleaning')" id="nav-cleaning" class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-xs text-slate-300 hover:text-white hover:bg-white/5 transition">
+                    <i class="fa-solid fa-wand-magic-sparkles w-4 text-center"></i> 3. Data Cleaning Pipeline
+                </button>
+                <button onclick="nav('eda')" id="nav-eda" class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-xs text-slate-300 hover:text-white hover:bg-white/5 transition">
+                    <i class="fa-solid fa-magnifying-glass-chart w-4 text-center"></i> 4. Exploratory Analysis
+                </button>
+                <button onclick="nav('regression')" id="nav-regression" class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-xs text-slate-300 hover:text-white hover:bg-white/5 transition">
+                    <i class="fa-solid fa-chart-line w-4 text-center"></i> 5. Grade Regression (G3)
+                </button>
+                <button onclick="nav('classification')" id="nav-classification" class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-xs text-slate-300 hover:text-white hover:bg-white/5 transition">
+                    <i class="fa-solid fa-scale-balanced w-4 text-center"></i> 6. Pass/Fail Classification
+                </button>
+                <button onclick="nav('fairness')" id="nav-fairness" class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-xs text-slate-300 hover:text-white hover:bg-white/5 transition">
+                    <i class="fa-solid fa-shield-halved w-4 text-center"></i> 7. Fairness & Bias Audit
+                </button>
+                <button onclick="nav('clustering')" id="nav-clustering" class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-xs text-slate-300 hover:text-white hover:bg-white/5 transition">
+                    <i class="fa-solid fa-diagram-project w-4 text-center"></i> 8. Student Clustering
+                </button>
+                <button onclick="nav('validation')" id="nav-validation" class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-xs text-slate-300 hover:text-white hover:bg-white/5 transition">
+                    <i class="fa-solid fa-trophy w-4 text-center"></i> 9. Ensemble 5-Fold CV
+                </button>
+                <button onclick="nav('prediction')" id="nav-prediction" class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-xs text-slate-300 hover:text-white hover:bg-white/5 transition">
+                    <i class="fa-solid fa-crosshairs w-4 text-center text-amber-400"></i> 10. Risk Prediction & XAI
+                </button>
+                <button onclick="nav('history')" id="nav-history" class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-xs text-slate-300 hover:text-white hover:bg-white/5 transition">
+                    <i class="fa-solid fa-clock-rotate-left w-4 text-center"></i> 11. Prediction History
+                </button>
+                <button onclick="nav('about')" id="nav-about" class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-xs text-slate-300 hover:text-white hover:bg-white/5 transition">
+                    <i class="fa-solid fa-book-open w-4 text-center"></i> 12. Theory & Viva Guide
+                </button>
+            </div>
+
+            <!-- Cohort Status Pill -->
+            <div class="p-4 border-t border-white/5">
+                <div class="bg-slate-900/90 rounded-xl p-3 border border-white/10 space-y-1.5">
+                    <div class="text-[10px] text-slate-400 font-semibold uppercase tracking-wider flex items-center justify-between">
+                        <span>Cohort Health</span>
+                        <span class="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                    </div>
+                    <div class="text-xs font-bold text-white" id="sidebarCohortName">Mathematics (N=395)</div>
+                    <div class="flex justify-between text-[11px] text-slate-400">
+                        <span>Pass Rate:</span>
+                        <span class="font-semibold text-emerald-400" id="sidebarPassRate">67.1%</span>
+                    </div>
+                    <div class="flex justify-between text-[11px] text-slate-400">
+                        <span>At-Risk Ratio:</span>
+                        <span class="font-semibold text-rose-400" id="sidebarAtRisk">32.9%</span>
+                    </div>
+                </div>
+            </div>
+        </aside>
+
+        <!-- MAIN VIEW CANVAS -->
+        <main class="flex-1 overflow-y-auto p-8 space-y-6">
+
+            <!-- 1. DASHBOARD VIEW -->
+            <section id="view-dashboard" class="space-y-6">
+                <!-- KPI CARDS GRID -->
+                <div class="grid grid-cols-1 md:grid-cols-5 gap-4">
+                    <div class="glass-card rounded-xl p-4 glow-hover transition">
+                        <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider">Total Enrolled</div>
+                        <div class="text-2xl font-extrabold text-white mt-1" id="kpi-total">395</div>
+                        <div class="text-[11px] text-indigo-400 mt-1 font-medium"><i class="fa-solid fa-users mr-1"></i> Active Cohort</div>
+                    </div>
+                    <div class="glass-card rounded-xl p-4 glow-hover transition">
+                        <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider">Mean Final Grade (G3)</div>
+                        <div class="text-2xl font-extrabold text-white mt-1" id="kpi-avg-grade">10.42 / 20</div>
+                        <div class="text-[11px] text-emerald-400 mt-1 font-medium"><i class="fa-solid fa-arrow-up-right-dots mr-1"></i> Above 10.0 Pass Line</div>
+                    </div>
+                    <div class="glass-card rounded-xl p-4 glow-hover transition">
+                        <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider">Pass Rate (G3 ≥ 10)</div>
+                        <div class="text-2xl font-extrabold text-emerald-400 mt-1" id="kpi-pass-rate">67.1%</div>
+                        <div class="text-[11px] text-slate-400 mt-1" id="kpi-pass-count">265 Students Passing</div>
+                    </div>
+                    <div class="glass-card rounded-xl p-4 glow-hover transition">
+                        <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider">Fail Rate (G3 &lt; 10)</div>
+                        <div class="text-2xl font-extrabold text-rose-400 mt-1" id="kpi-fail-rate">32.9%</div>
+                        <div class="text-[11px] text-slate-400 mt-1" id="kpi-fail-count">130 Students Failing</div>
+                    </div>
+                    <div class="glass-card rounded-xl p-4 glow-hover transition border-rose-500/20">
+                        <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider">Academically At-Risk</div>
+                        <div class="text-2xl font-extrabold text-amber-400 mt-1" id="kpi-risk">157</div>
+                        <div class="text-[11px] text-rose-400 mt-1 font-medium"><i class="fa-solid fa-triangle-exclamation mr-1"></i> Requires Early Warning</div>
+                    </div>
+                </div>
+
+                <!-- CHARTS ROW 1 -->
+                <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                    <div class="lg:col-span-2 glass-card rounded-xl p-5">
+                        <div class="flex items-center justify-between mb-4">
+                            <div>
+                                <h3 class="text-sm font-bold text-white">Final Grade Distribution & Pass Cutoff</h3>
+                                <p class="text-xs text-slate-400">Frequency distribution of final score G3 with 10/20 pass threshold</p>
+                            </div>
+                        </div>
+                        <div id="chart-grade-dist" class="w-full h-72"></div>
+                    </div>
+                    <div class="glass-card rounded-xl p-5">
+                        <h3 class="text-sm font-bold text-white mb-1">Academic Pass / Fail Ratio</h3>
+                        <p class="text-xs text-slate-400 mb-4">Proportion of cohort meeting institutional requirements</p>
+                        <div id="chart-pass-pie" class="w-full h-72"></div>
+                    </div>
+                </div>
+
+                <!-- CHARTS ROW 2 -->
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <div class="glass-card rounded-xl p-5">
+                        <h3 class="text-sm font-bold text-white mb-1">Weekly Study Time vs. Grade Performance</h3>
+                        <p class="text-xs text-slate-400 mb-3">Comparing mean outcomes across 4 study duration categories</p>
+                        <div id="chart-studytime" class="w-full h-64"></div>
+                    </div>
+                    <div class="glass-card rounded-xl p-5">
+                        <h3 class="text-sm font-bold text-white mb-1">School Absences vs. Final Grade</h3>
+                        <p class="text-xs text-slate-400 mb-3">Investigating absenteeism patterns and high-variance outliers</p>
+                        <div id="chart-absences" class="w-full h-64"></div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 2. DATASETS VIEW -->
+            <section id="view-datasets" class="hidden space-y-6">
+                <div class="flex items-center justify-between">
+                    <div>
+                        <h2 class="text-lg font-bold text-white">Cohort Dataset Management & UCI Comparison</h2>
+                        <p class="text-xs text-slate-400">Inspect raw attributes, upload custom CSV files, and evaluate differences between Math and Portuguese cohorts.</p>
+                    </div>
+                </div>
+
+                <!-- Sub-tabs for Datasets -->
+                <div class="flex border-b border-white/10 space-x-6 text-xs font-semibold">
+                    <button onclick="datasetSubTab('inspect')" id="btn-ds-inspect" class="pb-2 border-b-2 border-brand-500 text-brand-400">Active Dataset Inspector</button>
+                    <button onclick="datasetSubTab('compare')" id="btn-ds-compare" class="pb-2 text-slate-400 hover:text-white">Mathematics vs Portuguese Comparison</button>
+                    <button onclick="datasetSubTab('upload')" id="btn-ds-upload" class="pb-2 text-slate-400 hover:text-white">Upload Custom CSV</button>
+                </div>
+
+                <div id="tab-ds-inspect" class="space-y-4">
+                    <div class="glass-card rounded-xl p-5">
+                        <h3 class="text-sm font-bold text-white mb-3">Data Dictionary & Column Specifications</h3>
+                        <div class="overflow-x-auto max-h-72">
+                            <table class="w-full text-left text-xs text-slate-300">
+                                <thead class="text-[11px] uppercase bg-slate-900 text-slate-400 sticky top-0">
+                                    <tr>
+                                        <th class="p-2.5">Column Name</th>
+                                        <th class="p-2.5">Type</th>
+                                        <th class="p-2.5">Null Count</th>
+                                        <th class="p-2.5">Unique</th>
+                                        <th class="p-2.5">Sample Values</th>
+                                        <th class="p-2.5">Description</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="table-data-dictionary" class="divide-y divide-white/5"></tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <div class="glass-card rounded-xl p-5">
+                        <h3 class="text-sm font-bold text-white mb-3">Raw Cohort Records (First 15 Rows)</h3>
+                        <div class="overflow-x-auto max-h-80">
+                            <table class="w-full text-left text-xs text-slate-300">
+                                <thead id="thead-raw-records" class="text-[11px] uppercase bg-slate-900 text-slate-400 sticky top-0"></thead>
+                                <tbody id="tbody-raw-records" class="divide-y divide-white/5"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="tab-ds-compare" class="hidden space-y-4">
+                    <div class="glass-card rounded-xl p-5">
+                        <h3 class="text-sm font-bold text-white mb-1">10-Dimension Comparative Audit: Math vs Portuguese</h3>
+                        <p class="text-xs text-slate-400 mb-4">Empirical breakdown explaining why the datasets must be modeled independently</p>
+                        <div class="overflow-x-auto">
+                            <table class="w-full text-left text-xs text-slate-300">
+                                <thead class="text-[11px] uppercase bg-slate-900 text-slate-400">
+                                    <tr>
+                                        <th class="p-3">Evaluation Metric</th>
+                                        <th class="p-3 text-indigo-400">Mathematics (student-mat.csv)</th>
+                                        <th class="p-3 text-emerald-400">Portuguese (student-por.csv)</th>
+                                        <th class="p-3">Statistical Difference / Note</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="table-comparison" class="divide-y divide-white/5"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="tab-ds-upload" class="hidden space-y-4">
+                    <div class="glass-card rounded-xl p-6 max-w-xl">
+                        <h3 class="text-sm font-bold text-white mb-2">Upload Custom Institutional CSV Dataset</h3>
+                        <p class="text-xs text-slate-400 mb-4">Upload a semicolon or comma delimited CSV. The system auto-detects delimiters and validates against the 33-column student schema.</p>
+                        <input type="file" id="customCsvInput" class="block w-full text-xs text-slate-400 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-brand-600 file:text-white hover:file:bg-brand-500 cursor-pointer mb-4">
+                        <button onclick="uploadCustomCsv()" class="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold px-4 py-2 rounded-lg transition">Validate & Load Dataset</button>
+                        <div id="uploadResult" class="mt-4 text-xs"></div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 3. DATA CLEANING VIEW -->
+            <section id="view-cleaning" class="hidden space-y-6">
+                <div>
+                    <h2 class="text-lg font-bold text-white">Data Cleaning, Outlier Diagnostics & Preprocessing</h2>
+                    <p class="text-xs text-slate-400">Execute leak-free imputation (Median for numeric, Most Frequent for categoricals) and Tukey IQR outlier fences.</p>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+                    <div class="glass-card rounded-xl p-5 space-y-4">
+                        <h3 class="text-sm font-bold text-white">Pipeline Configuration</h3>
+                        <div class="space-y-3 text-xs">
+                            <label class="flex items-center gap-2 cursor-pointer">
+                                <input type="checkbox" id="cleanDropDups" checked class="rounded bg-slate-800 text-brand-600">
+                                <span>Remove exact duplicate rows</span>
+                            </label>
+                            <div>
+                                <span class="text-slate-400 block mb-1">Numerical Imputation Strategy:</span>
+                                <select id="cleanImputeNum" class="w-full bg-slate-900 border border-white/10 rounded-lg p-2 text-white">
+                                    <option value="median">Median (Robust to outliers)</option>
+                                    <option value="mean">Mean (Standard normal)</option>
+                                </select>
+                            </div>
+                            <label class="flex items-center gap-2 cursor-pointer">
+                                <input type="checkbox" id="cleanCapOutliers" class="rounded bg-slate-800 text-brand-600">
+                                <span>Winsorize extreme outliers (Tukey IQR fences)</span>
+                            </label>
+                            <button onclick="runCleaningPipeline()" class="w-full bg-brand-600 hover:bg-brand-500 text-white font-semibold py-2.5 rounded-lg transition shadow-md shadow-brand-500/20">
+                                <i class="fa-solid fa-play mr-1"></i> Apply Cleaning Pipeline
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="md:col-span-2 glass-card rounded-xl p-5">
+                        <h3 class="text-sm font-bold text-white mb-2">Before-and-After Verification Table</h3>
+                        <div class="overflow-x-auto">
+                            <table class="w-full text-left text-xs text-slate-300">
+                                <thead class="text-[11px] uppercase bg-slate-900 text-slate-400">
+                                    <tr>
+                                        <th class="p-2.5">Attribute</th>
+                                        <th class="p-2.5">Before Cleaning</th>
+                                        <th class="p-2.5">After Cleaning</th>
+                                        <th class="p-2.5">Net Delta</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="tbody-cleaning-summary" class="divide-y divide-white/5">
+                                    <tr><td colspan="4" class="p-4 text-center text-slate-500">Click 'Apply Cleaning Pipeline' to execute.</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                        <div class="mt-4 flex gap-3">
+                            <a href="/api/export/cleaned_csv" class="text-xs bg-slate-800 hover:bg-slate-700 border border-white/10 text-white px-3 py-1.5 rounded-lg flex items-center gap-1.5">
+                                <i class="fa-solid fa-download"></i> Download Cleaned CSV
+                            </a>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Outlier Fences -->
+                <div class="glass-card rounded-xl p-5">
+                    <h3 class="text-sm font-bold text-white mb-1">Statistical Outlier Diagnostics (Tukey IQR Method)</h3>
+                    <p class="text-xs text-slate-400 mb-4">Values falling outside $[Q_1 - 1.5 \times IQR, Q_3 + 1.5 \times IQR]$ are flagged</p>
+                    <div id="outliersReportContainer" class="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs"></div>
+                </div>
+            </section>
+
+            <!-- 4. EDA VIEW -->
+            <section id="view-eda" class="hidden space-y-6">
+                <div>
+                    <h2 class="text-lg font-bold text-white">Exploratory Data Analysis (EDA)</h2>
+                    <p class="text-xs text-slate-400">Investigate bivariate relationships, academic determinants, and correlation matrices.</p>
+                </div>
+
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <div class="glass-card rounded-xl p-5">
+                        <h3 class="text-sm font-bold text-white mb-2">Pearson Correlation Heatmap</h3>
+                        <div id="chart-eda-heatmap" class="w-full h-80"></div>
+                    </div>
+                    <div class="glass-card rounded-xl p-5">
+                        <h3 class="text-sm font-bold text-white mb-2">Academic Performance by Gender</h3>
+                        <div id="chart-eda-gender" class="w-full h-80"></div>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <div class="glass-card rounded-xl p-5">
+                        <h3 class="text-sm font-bold text-white mb-2">Impact of Parental Educational Attainment</h3>
+                        <div id="chart-eda-parents" class="w-full h-72"></div>
+                    </div>
+                    <div class="glass-card rounded-xl p-5 space-y-3">
+                        <h3 class="text-sm font-bold text-white">Dynamic Empirical Observations</h3>
+                        <div id="edaObservationsList" class="space-y-2 text-xs text-slate-300 max-h-72 overflow-y-auto pr-2"></div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 5. REGRESSION VIEW -->
+            <section id="view-regression" class="hidden space-y-6">
+                <div>
+                    <h2 class="text-lg font-bold text-white">Module 5: Continuous Grade Regression (G3 Target)</h2>
+                    <p class="text-xs text-slate-400">Estimate continuous final grade on the 0–20 scale with OLS Univariate and Multivariate Linear Regression.</p>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+                    <!-- Controls -->
+                    <div class="glass-card rounded-xl p-5 space-y-4">
+                        <h3 class="text-sm font-bold text-white">Regression Setup</h3>
+                        <div class="space-y-3 text-xs">
+                            <div>
+                                <span class="text-slate-400 block mb-1">Modeling Mode:</span>
+                                <select id="regMode" class="w-full bg-slate-900 border border-white/10 rounded-lg p-2 text-white">
+                                    <option value="early_warning">Early Warning (Strictly no G1/G2, 30 feats)</option>
+                                    <option value="academic_performance">Academic Stage (Includes G1/G2, 32 feats)</option>
+                                </select>
+                            </div>
+                            <div>
+                                <span class="text-slate-400 block mb-1">Stratified Test Split:</span>
+                                <select id="regSplit" class="w-full bg-slate-900 border border-white/10 rounded-lg p-2 text-white">
+                                    <option value="0.20">20% Holdout Test</option>
+                                    <option value="0.25">25% Holdout Test</option>
+                                    <option value="0.30">30% Holdout Test</option>
+                                </select>
+                            </div>
+                            <button onclick="trainMultipleRegression()" class="w-full bg-indigo-600 hover:bg-indigo-500 text-white font-semibold py-2.5 rounded-lg transition shadow-md shadow-indigo-500/20">
+                                <i class="fa-solid fa-play mr-1"></i> Train Multivariate OLS
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Metrics Cards -->
+                    <div class="md:col-span-2 grid grid-cols-2 md:grid-cols-4 gap-4">
+                        <div class="glass-card rounded-xl p-4">
+                            <div class="text-[11px] font-semibold text-slate-400 uppercase">Test R² Score</div>
+                            <div class="text-xl font-bold text-white mt-1" id="reg-r2">-</div>
+                        </div>
+                        <div class="glass-card rounded-xl p-4">
+                            <div class="text-[11px] font-semibold text-slate-400 uppercase">Mean Abs Error (MAE)</div>
+                            <div class="text-xl font-bold text-white mt-1" id="reg-mae">-</div>
+                        </div>
+                        <div class="glass-card rounded-xl p-4">
+                            <div class="text-[11px] font-semibold text-slate-400 uppercase">Root MSE (RMSE)</div>
+                            <div class="text-xl font-bold text-white mt-1" id="reg-rmse">-</div>
+                        </div>
+                        <div class="glass-card rounded-xl p-4">
+                            <div class="text-[11px] font-semibold text-slate-400 uppercase">Encoded Features</div>
+                            <div class="text-xl font-bold text-white mt-1" id="reg-feats">-</div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <div class="glass-card rounded-xl p-5">
+                        <h3 class="text-sm font-bold text-white mb-2">Actual vs. Predicted Final Grades</h3>
+                        <div id="chart-reg-act-pred" class="w-full h-72"></div>
+                    </div>
+                    <div class="glass-card rounded-xl p-5">
+                        <h3 class="text-sm font-bold text-white mb-2">Residual Error Diagnostics</h3>
+                        <div id="chart-reg-residuals" class="w-full h-72"></div>
+                    </div>
+                </div>
+
+                <div class="glass-card rounded-xl p-5">
+                    <h3 class="text-sm font-bold text-white mb-2">Top Standardized Regression Coefficients (Feature Weights)</h3>
+                    <div id="chart-reg-coefs" class="w-full h-72"></div>
+                </div>
+            </section>
+
+            <!-- 6. CLASSIFICATION VIEW -->
+            <section id="view-classification" class="hidden space-y-6">
+                <div>
+                    <h2 class="text-lg font-bold text-white">Module 6: Binary Pass/Fail Classification</h2>
+                    <p class="text-xs text-slate-400">Classify academic status ($G3 \ge 10: \text{Pass}, G3 &lt; 10: \text{Fail}$) comparing Logistic Regression, Decision Tree, and SVM.</p>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+                    <div class="glass-card rounded-xl p-5 space-y-4">
+                        <h3 class="text-sm font-bold text-white">Classifier Controls</h3>
+                        <div class="space-y-3 text-xs">
+                            <div>
+                                <span class="text-slate-400 block mb-1">Algorithm:</span>
+                                <select id="clfAlgo" class="w-full bg-slate-900 border border-white/10 rounded-lg p-2 text-white">
+                                    <option value="logistic_regression">Logistic Regression (L2)</option>
+                                    <option value="decision_tree">Decision Tree Classifier (CART)</option>
+                                    <option value="svm">Support Vector Machine (RBF)</option>
+                                </select>
+                            </div>
+                            <div>
+                                <span class="text-slate-400 block mb-1">Temporal Stage:</span>
+                                <select id="clfMode" class="w-full bg-slate-900 border border-white/10 rounded-lg p-2 text-white">
+                                    <option value="early_warning">Early Warning (Strictly no G1/G2)</option>
+                                    <option value="academic_performance">Academic Stage (Includes G1/G2)</option>
+                                </select>
+                            </div>
+                            <button onclick="trainClassifier()" class="w-full bg-indigo-600 hover:bg-indigo-500 text-white font-semibold py-2.5 rounded-lg transition shadow-md shadow-indigo-500/20">
+                                <i class="fa-solid fa-play mr-1"></i> Train & Evaluate Classifier
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="md:col-span-2 grid grid-cols-2 md:grid-cols-4 gap-4">
+                        <div class="glass-card rounded-xl p-4">
+                            <div class="text-[11px] font-semibold text-slate-400 uppercase">Overall Accuracy</div>
+                            <div class="text-xl font-bold text-white mt-1" id="clf-acc">-</div>
+                        </div>
+                        <div class="glass-card rounded-xl p-4 border-amber-500/30">
+                            <div class="text-[11px] font-semibold text-amber-400 uppercase">Fail Recall (Catch Rate)</div>
+                            <div class="text-xl font-bold text-amber-400 mt-1" id="clf-rec-fail">-</div>
+                        </div>
+                        <div class="glass-card rounded-xl p-4">
+                            <div class="text-[11px] font-semibold text-slate-400 uppercase">Macro F1-Score</div>
+                            <div class="text-xl font-bold text-white mt-1" id="clf-f1">-</div>
+                        </div>
+                        <div class="glass-card rounded-xl p-4">
+                            <div class="text-[11px] font-semibold text-slate-400 uppercase">ROC-AUC Score</div>
+                            <div class="text-xl font-bold text-white mt-1" id="clf-auc">-</div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <div class="glass-card rounded-xl p-5">
+                        <h3 class="text-sm font-bold text-white mb-2">Confusion Matrix (Actual vs Predicted)</h3>
+                        <div id="chart-clf-cm" class="w-full h-64"></div>
+                    </div>
+                    <div class="glass-card rounded-xl p-5">
+                        <h3 class="text-sm font-bold text-white mb-2">Receiver Operating Characteristic (ROC) Comparison</h3>
+                        <div id="chart-clf-roc" class="w-full h-64"></div>
+                    </div>
+                </div>
+
+                <!-- Educational Matrix Analysis -->
+                <div class="glass-card rounded-xl p-5">
+                    <h3 class="text-sm font-bold text-white mb-3">Educational Interpretation of Matrix Quadrants</h3>
+                    <div id="confusionInterpretationCards" class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs"></div>
+                </div>
+            </section>
+
+            <!-- 7. FAIRNESS VIEW -->
+            <section id="view-fairness" class="hidden space-y-6">
+                <div>
+                    <h2 class="text-lg font-bold text-white">Module 7: Algorithmic Fairness & Bias Audit</h2>
+                    <p class="text-xs text-slate-400">Evaluate demographic parity, false alarm disparities, and the EEOC 80% four-fifths rule.</p>
+                </div>
+
+                <div class="glass-card rounded-xl p-5 space-y-4">
+                    <div class="flex items-center gap-4">
+                        <span class="text-xs font-semibold text-slate-300">Demographic Slicing Attribute:</span>
+                        <select id="fairnessCol" onchange="runFairnessAudit()" class="bg-slate-900 border border-white/10 rounded-lg p-1.5 text-xs text-white">
+                            <option value="sex">Gender (F vs M)</option>
+                            <option value="school">School (GP vs MS)</option>
+                            <option value="address">Address (Urban vs Rural)</option>
+                            <option value="famsize">Family Size (LE3 vs GT3)</option>
+                            <option value="Medu">Mother's Education (Medu)</option>
+                        </select>
+                        <button onclick="runFairnessAudit()" class="bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold px-3 py-1.5 rounded-lg border border-white/10">Audit</button>
+                    </div>
+
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <div class="bg-slate-900/90 rounded-xl p-4 border border-white/10">
+                            <div class="text-[11px] font-semibold text-slate-400 uppercase">Disparate Impact Ratio</div>
+                            <div class="text-xl font-bold text-white mt-1" id="fair-ratio">-</div>
+                            <div class="text-[11px] text-slate-400 mt-1" id="fair-ratio-badge">EEOC 80% Rule Test</div>
+                        </div>
+                        <div class="bg-slate-900/90 rounded-xl p-4 border border-white/10">
+                            <div class="text-[11px] font-semibold text-slate-400 uppercase">Equal Opportunity Diff</div>
+                            <div class="text-xl font-bold text-white mt-1" id="fair-opp">-</div>
+                            <div class="text-[11px] text-slate-400 mt-1">TPR Parity across groups</div>
+                        </div>
+                        <div class="bg-slate-900/90 rounded-xl p-4 border border-white/10">
+                            <div class="text-[11px] font-semibold text-slate-400 uppercase">Predictive Parity Diff</div>
+                            <div class="text-xl font-bold text-white mt-1" id="fair-pred">-</div>
+                            <div class="text-[11px] text-slate-400 mt-1">Precision differential</div>
+                        </div>
+                    </div>
+
+                    <div id="chart-fairness-bars" class="w-full h-72"></div>
+                </div>
+
+                <div class="glass-card rounded-xl p-5">
+                    <h3 class="text-sm font-bold text-white mb-2">Subgroup Metric Breakdown Table</h3>
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left text-xs text-slate-300">
+                            <thead class="text-[11px] uppercase bg-slate-900 text-slate-400">
+                                <tr>
+                                    <th class="p-2.5">Subgroup</th>
+                                    <th class="p-2.5">Sample (N)</th>
+                                    <th class="p-2.5">Selection Rate</th>
+                                    <th class="p-2.5">Accuracy</th>
+                                    <th class="p-2.5">Fail Recall</th>
+                                    <th class="p-2.5">False Positive Rate</th>
+                                </tr>
+                            </thead>
+                            <tbody id="tbody-fairness-table" class="divide-y divide-white/5"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 8. CLUSTERING VIEW -->
+            <section id="view-clustering" class="hidden space-y-6">
+                <div>
+                    <h2 class="text-lg font-bold text-white">Module 8: Unsupervised Student Clustering</h2>
+                    <p class="text-xs text-slate-400">Segment students into behavioral profiles using K-Means and Hierarchical Agglomerative Clustering.</p>
+                </div>
+
+                <div class="glass-card rounded-xl p-5 space-y-4">
+                    <div class="flex items-center gap-4">
+                        <span class="text-xs font-semibold text-slate-300">Clustering Method:</span>
+                        <select id="clusterMethod" class="bg-slate-900 border border-white/10 rounded-lg p-1.5 text-xs text-white">
+                            <option value="kmeans">K-Means Clustering</option>
+                            <option value="hierarchical">Hierarchical (Ward Linkage)</option>
+                        </select>
+                        <span class="text-xs font-semibold text-slate-300">Clusters (K):</span>
+                        <select id="clusterK" class="bg-slate-900 border border-white/10 rounded-lg p-1.5 text-xs text-white">
+                            <option value="3" selected>3 Clusters</option>
+                            <option value="2">2 Clusters</option>
+                            <option value="4">4 Clusters</option>
+                            <option value="5">5 Clusters</option>
+                        </select>
+                        <button onclick="runClustering()" class="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold px-4 py-1.5 rounded-lg transition">Execute Clustering</button>
+                    </div>
+
+                    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                        <div>
+                            <h3 class="text-xs font-bold text-white mb-1">Optimal K: Elbow Inertia & Silhouette Scores</h3>
+                            <div id="chart-cluster-elbow" class="w-full h-64"></div>
+                        </div>
+                        <div>
+                            <h3 class="text-xs font-bold text-white mb-1">2D PCA Cluster Projection</h3>
+                            <div id="chart-cluster-pca" class="w-full h-64"></div>
+                        </div>
+                    </div>
+
+                    <div>
+                        <h3 class="text-sm font-bold text-white mb-2">Automated Cluster Profiles & Descriptive Characteristics</h3>
+                        <div class="overflow-x-auto">
+                            <table class="w-full text-left text-xs text-slate-300">
+                                <thead class="text-[11px] uppercase bg-slate-900 text-slate-400">
+                                    <tr>
+                                        <th class="p-2.5">Cluster</th>
+                                        <th class="p-2.5">Assigned Behavioral Profile</th>
+                                        <th class="p-2.5">Students Count</th>
+                                        <th class="p-2.5">Pass Rate</th>
+                                        <th class="p-2.5">Avg Final Grade (G3)</th>
+                                        <th class="p-2.5">Avg Study Time</th>
+                                        <th class="p-2.5">Avg Failures</th>
+                                        <th class="p-2.5">Avg Absences</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="tbody-cluster-profiles" class="divide-y divide-white/5"></tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <div class="mt-4">
+                        <h3 class="text-sm font-bold text-white mb-2">Hierarchical Clustering Dendrogram</h3>
+                        <div class="bg-slate-900 rounded-xl p-4 flex justify-center border border-white/10">
+                            <img id="clusterDendrogramImg" class="max-h-80 rounded-lg" alt="Dendrogram">
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 9. VALIDATION VIEW -->
+            <section id="view-validation" class="hidden space-y-6">
+                <div>
+                    <h2 class="text-lg font-bold text-white">Module 9: Ensembles & 5-Fold Stratified Cross-Validation</h2>
+                    <p class="text-xs text-slate-400">Random Forest (100-tree ensemble) versus Decision Tree with leak-free cross-validation and feature importances.</p>
+                </div>
+
+                <div class="glass-card rounded-xl p-5 space-y-4">
+                    <div class="flex items-center gap-4">
+                        <button onclick="runEnsembleCV()" class="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold px-4 py-2 rounded-lg transition shadow-md shadow-indigo-500/20">
+                            <i class="fa-solid fa-play mr-1"></i> Run 5-Fold Cross-Validation
+                        </button>
+                    </div>
+
+                    <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+                        <div class="bg-slate-900/90 rounded-xl p-4 border border-white/10">
+                            <div class="text-[11px] font-semibold text-slate-400 uppercase">CV Accuracy (Mean ± Std)</div>
+                            <div class="text-xl font-bold text-white mt-1" id="cv-acc">-</div>
+                        </div>
+                        <div class="bg-slate-900/90 rounded-xl p-4 border border-white/10">
+                            <div class="text-[11px] font-semibold text-slate-400 uppercase">CV Fail Recall (Catch Rate)</div>
+                            <div class="text-xl font-bold text-amber-400 mt-1" id="cv-rec">-</div>
+                        </div>
+                        <div class="bg-slate-900/90 rounded-xl p-4 border border-white/10">
+                            <div class="text-[11px] font-semibold text-slate-400 uppercase">CV Macro F1</div>
+                            <div class="text-xl font-bold text-white mt-1" id="cv-f1">-</div>
+                        </div>
+                        <div class="bg-slate-900/90 rounded-xl p-4 border border-white/10">
+                            <div class="text-[11px] font-semibold text-slate-400 uppercase">Generalization Gap</div>
+                            <div class="text-xl font-bold text-emerald-400 mt-1" id="cv-gap">-</div>
+                        </div>
+                    </div>
+
+                    <div class="glass-card rounded-xl p-5">
+                        <h3 class="text-sm font-bold text-white mb-2">Gini Feature Importances (Random Forest Ensemble)</h3>
+                        <div id="chart-rf-importance" class="w-full h-80"></div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 10. PREDICTION VIEW -->
+            <section id="view-prediction" class="hidden space-y-6">
+                <div>
+                    <h2 class="text-lg font-bold text-white">Module 10: Individual Student Risk Prediction & XAI</h2>
+                    <p class="text-xs text-slate-400">Interactive diagnostic engine predicting grade, Pass/Fail status, failure probability, and local feature contribution narratives.</p>
+                </div>
+
+                <!-- Presets Bar -->
+                <div class="flex items-center gap-3">
+                    <span class="text-xs font-semibold text-slate-400">Load Persona:</span>
+                    <button onclick="loadPersona('at_risk')" class="text-xs bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 px-3 py-1.5 rounded-lg transition">⚠️ At-Risk Student</button>
+                    <button onclick="loadPersona('high_achiever')" class="text-xs bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-3 py-1.5 rounded-lg transition">🌟 High Achiever</button>
+                    <button onclick="loadPersona('moderate')" class="text-xs bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 px-3 py-1.5 rounded-lg transition">⚡ Borderline Student</button>
+                </div>
+
+                <!-- Diagnostic Form -->
+                <div class="glass-card rounded-xl p-6 space-y-6">
+                    <div class="grid grid-cols-1 md:grid-cols-4 gap-4">
+                        <div>
+                            <label class="text-[11px] font-semibold text-slate-400 uppercase">Student Ref ID</label>
+                            <input type="text" id="p_id" value="STU-2026-0042" class="mt-1 w-full bg-slate-900 border border-white/10 rounded-lg p-2 text-xs text-white">
+                        </div>
+                        <div>
+                            <label class="text-[11px] font-semibold text-slate-400 uppercase">Prediction Mode</label>
+                            <select id="p_mode" class="mt-1 w-full bg-slate-900 border border-white/10 rounded-lg p-2 text-xs text-white">
+                                <option value="early_warning">Early Warning (Strictly no G1/G2)</option>
+                                <option value="academic_performance">Academic Stage (Includes G1/G2)</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="text-[11px] font-semibold text-slate-400 uppercase">Weekly Study Time</label>
+                            <select id="p_studytime" class="mt-1 w-full bg-slate-900 border border-white/10 rounded-lg p-2 text-xs text-white">
+                                <option value="1">1: &lt; 2 hrs/week</option>
+                                <option value="2" selected>2: 2 - 5 hrs/week</option>
+                                <option value="3">3: 5 - 10 hrs/week</option>
+                                <option value="4">4: &gt; 10 hrs/week</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="text-[11px] font-semibold text-slate-400 uppercase">Prior Failures</label>
+                            <input type="number" id="p_failures" value="0" min="0" max="4" class="mt-1 w-full bg-slate-900 border border-white/10 rounded-lg p-2 text-xs text-white">
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-2 md:grid-cols-6 gap-4">
+                        <div>
+                            <label class="text-[11px] font-semibold text-slate-400 uppercase">School Absences</label>
+                            <input type="number" id="p_absences" value="4" min="0" max="93" class="mt-1 w-full bg-slate-900 border border-white/10 rounded-lg p-2 text-xs text-white">
+                        </div>
+                        <div>
+                            <label class="text-[11px] font-semibold text-slate-400 uppercase">School Support</label>
+                            <select id="p_schoolsup" class="mt-1 w-full bg-slate-900 border border-white/10 rounded-lg p-2 text-xs text-white">
+                                <option value="no" selected>No</option>
+                                <option value="yes">Yes</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="text-[11px] font-semibold text-slate-400 uppercase">Family Support</label>
+                            <select id="p_famsup" class="mt-1 w-full bg-slate-900 border border-white/10 rounded-lg p-2 text-xs text-white">
+                                <option value="yes" selected>Yes</option>
+                                <option value="no">No</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="text-[11px] font-semibold text-slate-400 uppercase">Paid Tutoring</label>
+                            <select id="p_paid" class="mt-1 w-full bg-slate-900 border border-white/10 rounded-lg p-2 text-xs text-white">
+                                <option value="no" selected>No</option>
+                                <option value="yes">Yes</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="text-[11px] font-semibold text-slate-400 uppercase">Aims Higher Ed</label>
+                            <select id="p_higher" class="mt-1 w-full bg-slate-900 border border-white/10 rounded-lg p-2 text-xs text-white">
+                                <option value="yes" selected>Yes</option>
+                                <option value="no">No</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="text-[11px] font-semibold text-slate-400 uppercase">Internet Access</label>
+                            <select id="p_internet" class="mt-1 w-full bg-slate-900 border border-white/10 rounded-lg p-2 text-xs text-white">
+                                <option value="yes" selected>Yes</option>
+                                <option value="no">No</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <!-- Demographics -->
+                    <div class="grid grid-cols-2 md:grid-cols-6 gap-4">
+                        <div>
+                            <label class="text-[11px] font-semibold text-slate-400 uppercase">Gender</label>
+                            <select id="p_sex" class="mt-1 w-full bg-slate-900 border border-white/10 rounded-lg p-2 text-xs text-white">
+                                <option value="F">Female</option>
+                                <option value="M">Male</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="text-[11px] font-semibold text-slate-400 uppercase">Age</label>
+                            <input type="number" id="p_age" value="17" min="15" max="22" class="mt-1 w-full bg-slate-900 border border-white/10 rounded-lg p-2 text-xs text-white">
+                        </div>
+                        <div>
+                            <label class="text-[11px] font-semibold text-slate-400 uppercase">School</label>
+                            <select id="p_school" class="mt-1 w-full bg-slate-900 border border-white/10 rounded-lg p-2 text-xs text-white">
+                                <option value="GP">GP (Gabriel Pereira)</option>
+                                <option value="MS">MS (Mousinho)</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="text-[11px] font-semibold text-slate-400 uppercase">Address Type</label>
+                            <select id="p_address" class="mt-1 w-full bg-slate-900 border border-white/10 rounded-lg p-2 text-xs text-white">
+                                <option value="U">Urban</option>
+                                <option value="R">Rural</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="text-[11px] font-semibold text-slate-400 uppercase">Mother Education</label>
+                            <select id="p_Medu" class="mt-1 w-full bg-slate-900 border border-white/10 rounded-lg p-2 text-xs text-white">
+                                <option value="0">0: None</option>
+                                <option value="1">1: 4th Grade</option>
+                                <option value="2">2: 5th-9th</option>
+                                <option value="3" selected>3: Secondary</option>
+                                <option value="4">4: Higher Ed</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="text-[11px] font-semibold text-slate-400 uppercase">Father Education</label>
+                            <select id="p_Fedu" class="mt-1 w-full bg-slate-900 border border-white/10 rounded-lg p-2 text-xs text-white">
+                                <option value="0">0: None</option>
+                                <option value="1">1: 4th Grade</option>
+                                <option value="2">2: 5th-9th</option>
+                                <option value="3" selected>3: Secondary</option>
+                                <option value="4">4: Higher Ed</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <button onclick="executePrediction()" class="w-full bg-gradient-to-r from-brand-600 to-indigo-600 hover:from-brand-500 hover:to-indigo-500 text-white font-bold py-3 rounded-xl transition shadow-lg shadow-brand-500/25">
+                        <i class="fa-solid fa-bolt mr-2"></i> Run Multi-Paradigm Prediction & Generate XAI Narrative
+                    </button>
+                </div>
+
+                <!-- PREDICTION RESULT PANEL -->
+                <div id="predResultPanel" class="hidden glass-card rounded-xl p-6 space-y-6 border-indigo-500/30">
+                    <div class="flex items-center justify-between border-b border-white/10 pb-4">
+                        <div>
+                            <h3 class="text-base font-bold text-white flex items-center gap-2">
+                                Academic Diagnostic: <span id="res_student_id" class="text-indigo-400"></span>
+                            </h3>
+                            <p class="text-xs text-slate-400">Multi-Paradigm Inference Output & Failure Probability</p>
+                        </div>
+                        <div id="res_risk_badge"></div>
+                    </div>
+
+                    <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+                        <div class="bg-slate-900/80 rounded-xl p-4 border border-white/5">
+                            <div class="text-[11px] text-slate-400 uppercase">Predicted Grade (G3)</div>
+                            <div class="text-2xl font-extrabold text-white mt-1" id="res_grade">-</div>
+                        </div>
+                        <div class="bg-slate-900/80 rounded-xl p-4 border border-white/5">
+                            <div class="text-[11px] text-slate-400 uppercase">Academic Outcome</div>
+                            <div class="text-lg font-bold mt-1" id="res_pass_badge">-</div>
+                        </div>
+                        <div class="bg-slate-900/80 rounded-xl p-4 border border-white/5">
+                            <div class="text-[11px] text-slate-400 uppercase">Failure Risk P(Fail)</div>
+                            <div class="text-2xl font-extrabold text-amber-400 mt-1" id="res_fail_prob">-</div>
+                        </div>
+                        <div class="bg-slate-900/80 rounded-xl p-4 border border-white/5">
+                            <div class="text-[11px] text-slate-400 uppercase">Passing Probability</div>
+                            <div class="text-2xl font-extrabold text-emerald-400 mt-1" id="res_pass_prob">-</div>
+                        </div>
+                    </div>
+
+                    <div class="bg-slate-900/60 rounded-xl p-4 border border-white/5">
+                        <h4 class="text-xs font-bold text-slate-200 uppercase tracking-wider mb-1">Explainable AI Narrative</h4>
+                        <p class="text-xs text-slate-300 leading-relaxed" id="res_narrative"></p>
+                    </div>
+
+                    <div>
+                        <h4 class="text-xs font-bold text-slate-200 uppercase tracking-wider mb-2">Local Feature Contributions (Risk Drivers vs Protective Buffers)</h4>
+                        <div id="chart-xai-contrib" class="w-full h-72"></div>
+                    </div>
+
+                    <div>
+                        <h4 class="text-xs font-bold text-slate-200 uppercase tracking-wider mb-2">Tailored Pedagogical Interventions</h4>
+                        <div id="res_recommendations" class="space-y-2 text-xs"></div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 11. HISTORY VIEW -->
+            <section id="view-history" class="hidden space-y-6">
+                <div class="flex items-center justify-between">
+                    <div>
+                        <h2 class="text-lg font-bold text-white">Module 11: Prediction Audit History (SQLite)</h2>
+                        <p class="text-xs text-slate-400">Institutional records of past risk predictions stored with full parameter snapshots.</p>
+                    </div>
+                    <div class="flex gap-2">
+                        <a href="/api/export/history_csv" class="text-xs bg-slate-800 hover:bg-slate-700 text-white border border-white/10 px-3 py-1.5 rounded-lg flex items-center gap-1.5">
+                            <i class="fa-solid fa-download"></i> Export History CSV
+                        </a>
+                        <button onclick="clearHistory()" class="text-xs bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 px-3 py-1.5 rounded-lg">Purge All</button>
+                    </div>
+                </div>
+
+                <div class="glass-card rounded-xl p-5">
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left text-xs text-slate-300">
+                            <thead class="text-[11px] uppercase bg-slate-900 text-slate-400">
+                                <tr>
+                                    <th class="p-2.5">ID</th>
+                                    <th class="p-2.5">Timestamp</th>
+                                    <th class="p-2.5">Student ID</th>
+                                    <th class="p-2.5">Mode</th>
+                                    <th class="p-2.5">Predicted G3</th>
+                                    <th class="p-2.5">Outcome</th>
+                                    <th class="p-2.5">Fail Prob</th>
+                                    <th class="p-2.5">Risk Tier</th>
+                                    <th class="p-2.5">Action</th>
+                                </tr>
+                            </thead>
+                            <tbody id="tbody-history" class="divide-y divide-white/5"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 12. ABOUT & THEORY VIEW -->
+            <section id="view-about" class="hidden space-y-6">
+                <div>
+                    <h2 class="text-lg font-bold text-white">Module 12: Machine Learning Theory & Viva Voce Guide</h2>
+                    <p class="text-xs text-slate-400">Mathematical models, architectural diagrams, and university defense interview preparation.</p>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <div class="glass-card rounded-xl p-5 space-y-4">
+                        <h3 class="text-sm font-bold text-white">Theoretical Algorithm Formulations</h3>
+                        <div class="space-y-3 text-xs text-slate-300">
+                            <div class="bg-slate-900 p-3 rounded-lg border border-white/5">
+                                <span class="font-bold text-indigo-400 block mb-1">1. Multiple Linear Regression</span>
+                                Minimizes the sum of squared residuals: $J(\beta) = \sum (y_i - \hat{y}_i)^2 = \|\mathbf{y} - \mathbf{X}\beta\|^2$. Closed form: $\hat{\beta} = (\mathbf{X}^T\mathbf{X})^{-1}\mathbf{X}^T\mathbf{y}$.
+                            </div>
+                            <div class="bg-slate-900 p-3 rounded-lg border border-white/5">
+                                <span class="font-bold text-indigo-400 block mb-1">2. Logistic Regression</span>
+                                Sigmoid activation: $P(Y=1|X) = \frac{1}{1 + e^{-(\mathbf{w}^Tx + b)}}$. Binary cross-entropy loss optimized via L-BFGS with L2 regularization.
+                            </div>
+                            <div class="bg-slate-900 p-3 rounded-lg border border-white/5">
+                                <span class="font-bold text-indigo-400 block mb-1">3. Decision Tree Classifier (CART)</span>
+                                Minimizes Gini Impurity: $I_G(t) = 1 - \sum p(k|t)^2$. Regularized with max depth and minimum leaf constraints.
+                            </div>
+                            <div class="bg-slate-900 p-3 rounded-lg border border-white/5">
+                                <span class="font-bold text-indigo-400 block mb-1">4. Random Forest Ensemble</span>
+                                Bagging 100 decorrelated trees with feature subspacing $m = \sqrt{p}$, reducing estimator variance: $\text{Var}(\bar{f}) = \rho\sigma^2 + \frac{1-\rho}{B}\sigma^2$.
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="glass-card rounded-xl p-5 space-y-4">
+                        <h3 class="text-sm font-bold text-white">Academic Viva Voce Defense Guide</h3>
+                        <div class="space-y-3 text-xs text-slate-300">
+                            <div class="bg-slate-900 p-3 rounded-lg border border-white/5">
+                                <span class="font-bold text-emerald-400 block mb-1">Q1: How was target leakage prevented?</span>
+                                1. Target $G3$ and derived `passed` were completely removed from feature matrices.<br>
+                                2. In Early Warning Mode, midterm exams $G1$ and $G2$ were excluded.<br>
+                                3. Preprocessors were fitted strictly on training folds inside ColumnTransformer pipelines.
+                            </div>
+                            <div class="bg-slate-900 p-3 rounded-lg border border-white/5">
+                                <span class="font-bold text-emerald-400 block mb-1">Q2: Why prioritize Fail Recall over Accuracy?</span>
+                                In imbalanced cohorts, accuracy is misleading (e.g. 84.6% Portuguese pass baseline). A false negative (missing a failing student) results in unaddressed failure, while a false alarm merely provides free tutoring.
+                            </div>
+                            <div class="bg-slate-900 p-3 rounded-lg border border-white/5">
+                                <span class="font-bold text-emerald-400 block mb-1">Q3: Why not merge Math and Portuguese?</span>
+                                Different disciplines have distinct difficulty curves and failure rates (32.9% Math vs 15.4% Por). 382 students appear in both cohorts; merging causes duplication confounding.
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+        </main>
+    </div>
+
+    <!-- JAVASCRIPT LOGIC -->
+    <script>
+        const VIEWS = ['dashboard', 'datasets', 'cleaning', 'eda', 'regression', 'classification', 'fairness', 'clustering', 'validation', 'prediction', 'history', 'about'];
+
+        function nav(viewId) {
+            VIEWS.forEach(v => {
+                const el = document.getElementById(`view-${v}`);
+                const btn = document.getElementById(`nav-${v}`);
+                if (el) el.classList.toggle('hidden', v !== viewId);
+                if (btn) {
+                    btn.classList.toggle('nav-active', v === viewId);
+                    btn.classList.toggle('text-white', v === viewId);
+                }
+            });
+
+            // Trigger data load on view change
+            if (viewId === 'datasets') loadDatasetDetails();
+            if (viewId === 'eda') loadEda();
+            if (viewId === 'fairness') runFairnessAudit();
+            if (viewId === 'clustering') runClustering();
+            if (viewId === 'validation') runEnsembleCV();
+            if (viewId === 'history') loadHistory();
+        }
+
+        async function initDashboard() {
+            try {
+                const res = await fetch('/api/state');
+                const data = await res.json();
+                
+                document.getElementById('kpi-total').textContent = data.total_students;
+                document.getElementById('kpi-avg-grade').textContent = `${data.avg_grade} / 20`;
+                document.getElementById('kpi-pass-rate').textContent = `${data.pass_pct}%`;
+                document.getElementById('kpi-pass-count').textContent = `${data.pass_count} Students Passing`;
+                document.getElementById('kpi-fail-rate').textContent = `${data.fail_pct}%`;
+                document.getElementById('kpi-fail-count').textContent = `${data.fail_count} Students Failing`;
+                document.getElementById('kpi-risk').textContent = data.high_risk_count;
+
+                document.getElementById('sidebarCohortName').textContent = `${data.active_dataset_name} (N=${data.total_students})`;
+                document.getElementById('sidebarPassRate').textContent = `${data.pass_pct}%`;
+                document.getElementById('sidebarAtRisk').textContent = `${data.fail_pct}%`;
+                document.getElementById('headerCohortSelect').value = data.active_dataset_name;
+
+                loadEda();
+            } catch (err) {
+                console.error("Dashboard init error:", err);
+            }
+        }
+
+        async function switchDataset(name) {
+            await fetch('/api/dataset/switch', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({dataset_name: name})
+            });
+            initDashboard();
+        }
+
+        async function loadEda() {
+            const res = await fetch('/api/eda/overview');
+            const data = await res.json();
+
+            Plotly.newPlot('chart-grade-dist', data.fig_grade_distribution.data, applyDarkLayout(data.fig_grade_distribution.layout), {responsive: true});
+            Plotly.newPlot('chart-studytime', data.fig_studytime.data, applyDarkLayout(data.fig_studytime.layout), {responsive: true});
+            Plotly.newPlot('chart-absences', data.fig_absences.data, applyDarkLayout(data.fig_absences.layout), {responsive: true});
+            
+            // Pass/Fail Donut
+            const passPct = parseFloat(document.getElementById('kpi-pass-rate').textContent) || 67.1;
+            const failPct = 100 - passPct;
+            Plotly.newPlot('chart-pass-pie', [{
+                values: [passPct, failPct],
+                labels: ['Passed (G3 ≥ 10)', 'Failed (G3 < 10)'],
+                type: 'pie',
+                hole: 0.55,
+                marker: {colors: ['#10B981', '#EF4444']}
+            }], applyDarkLayout({title: ''}), {responsive: true});
+
+            // EDA Tab Charts
+            if (document.getElementById('chart-eda-heatmap')) {
+                Plotly.newPlot('chart-eda-heatmap', data.fig_correlation_heatmap.data, applyDarkLayout(data.fig_correlation_heatmap.layout), {responsive: true});
+                Plotly.newPlot('chart-eda-gender', data.fig_gender.data, applyDarkLayout(data.fig_gender.layout), {responsive: true});
+                Plotly.newPlot('chart-eda-parents', data.fig_parents.data, applyDarkLayout(data.fig_parents.layout), {responsive: true});
+            }
+
+            const obsList = document.getElementById('edaObservationsList');
+            if (obsList && data.automated_observations) {
+                obsList.innerHTML = data.automated_observations.map((obs, i) => `
+                    <div class="p-2.5 rounded-lg bg-slate-900 border border-white/5">
+                        <span class="text-indigo-400 font-bold mr-1">${i+1}.</span> ${obs.replace(/\*\*/g, '')}
+                    </div>
+                `).join('');
+            }
+        }
+
+        function applyDarkLayout(layout) {
+            const base = layout || {};
+            base.paper_bgcolor = 'transparent';
+            base.plot_bgcolor = 'transparent';
+            base.font = {color: '#94A3B8', family: 'Inter, sans-serif', size: 10};
+            base.margin = {l: 35, r: 25, t: 30, b: 35};
+            if (base.xaxis) { base.xaxis.gridcolor = 'rgba(255,255,255,0.06)'; base.xaxis.zerolinecolor = 'rgba(255,255,255,0.1)'; }
+            if (base.yaxis) { base.yaxis.gridcolor = 'rgba(255,255,255,0.06)'; base.yaxis.zerolinecolor = 'rgba(255,255,255,0.1)'; }
+            return base;
+        }
+
+        function datasetSubTab(tab) {
+            ['inspect', 'compare', 'upload'].forEach(t => {
+                document.getElementById(`tab-ds-${t}`).classList.toggle('hidden', t !== tab);
+                const btn = document.getElementById(`btn-ds-${t}`);
+                if (t === tab) {
+                    btn.className = "pb-2 border-b-2 border-brand-500 text-brand-400";
+                } else {
+                    btn.className = "pb-2 text-slate-400 hover:text-white";
+                }
+            });
+            if (tab === 'compare') loadComparison();
+        }
+
+        async function loadDatasetDetails() {
+            const res = await fetch('/api/dataset/details');
+            const data = await res.json();
+
+            // Data dictionary
+            const dictBody = document.getElementById('table-data-dictionary');
+            dictBody.innerHTML = data.columns_table.map(col => `
+                <tr class="hover:bg-white/5">
+                    <td class="p-2 font-mono text-indigo-300">${col["Column Name"]}</td>
+                    <td class="p-2 text-slate-400">${col["Type"]}</td>
+                    <td class="p-2">${col["Null Count"]}</td>
+                    <td class="p-2">${col["Unique Values"]}</td>
+                    <td class="p-2 text-slate-400">${col["Sample Values"]}</td>
+                    <td class="p-2 text-slate-300">${col["Description"]}</td>
+                </tr>
+            `).join('');
+
+            // Raw records
+            const cols = Object.keys(data.sample_records[0] || {});
+            document.getElementById('thead-raw-records').innerHTML = `<tr>${cols.slice(0, 10).map(c => `<th class="p-2">${c}</th>`).join('')}</tr>`;
+            document.getElementById('tbody-raw-records').innerHTML = data.sample_records.map(row => `
+                <tr class="hover:bg-white/5">${cols.slice(0, 10).map(c => `<td class="p-2 font-mono">${row[c]}</td>`).join('')}</tr>
+            `).join('');
+        }
+
+        async function loadComparison() {
+            const res = await fetch('/api/dataset/compare');
+            const data = await res.json();
+            document.getElementById('table-comparison').innerHTML = data.comparison_table.map(row => `
+                <tr class="hover:bg-white/5">
+                    <td class="p-3 font-semibold text-white">${row["Metric"]}</td>
+                    <td class="p-3 text-indigo-300 font-mono">${row["Mathematics (student-mat)"]}</td>
+                    <td class="p-3 text-emerald-300 font-mono">${row["Portuguese (student-por)"]}</td>
+                    <td class="p-3 text-slate-400">${row["Difference / Note"]}</td>
+                </tr>
+            `).join('');
+        }
+
+        async function uploadCustomCsv() {
+            const fileInput = document.getElementById('customCsvInput');
+            if (!fileInput.files[0]) {
+                alert("Please select a CSV file first.");
+                return;
+            }
+            const fd = new FormData();
+            fd.append('file', fileInput.files[0]);
+
+            const res = await fetch('/api/dataset/upload', {method: 'POST', body: fd});
+            const data = await res.json();
+            const out = document.getElementById('uploadResult');
+            if (res.ok) {
+                out.innerHTML = `<span class="text-emerald-400 font-bold">✅ ${data.message}</span>`;
+                initDashboard();
+            } else {
+                out.innerHTML = `<span class="text-rose-400 font-bold">❌ Error: ${data.errors ? data.errors.join('; ') : data.message}</span>`;
+            }
+        }
+
+        async function runCleaningPipeline() {
+            const dropDups = document.getElementById('cleanDropDups').checked;
+            const imputeNum = document.getElementById('cleanImputeNum').value;
+            const capOutliers = document.getElementById('cleanCapOutliers').checked;
+
+            const res = await fetch('/api/cleaning/run', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({drop_duplicates: dropDups, impute_numerical_strategy: imputeNum, cap_outliers: capOutliers})
+            });
+            const data = await res.json();
+            const s = data.summary;
+
+            document.getElementById('tbody-cleaning-summary').innerHTML = `
+                <tr><td class="p-2.5">Total Records</td><td>${s.initial_rows}</td><td>${s.final_rows}</td><td>${s.final_rows - s.initial_rows}</td></tr>
+                <tr><td class="p-2.5">Missing Value Cells</td><td>${s.initial_nulls}</td><td>${s.final_nulls}</td><td>${s.final_nulls - s.initial_nulls}</td></tr>
+                <tr><td class="p-2.5">Duplicates Dropped</td><td>${s.duplicates_removed}</td><td>0</td><td>-${s.duplicates_removed}</td></tr>
+                <tr><td class="p-2.5">Numerical Columns</td><td>${s.numerical_columns}</td><td>${s.numerical_columns}</td><td>0</td></tr>
+                <tr><td class="p-2.5">Categorical Columns</td><td>${s.categorical_columns}</td><td>${s.categorical_columns}</td><td>0</td></tr>
+            `;
+
+            // Outliers Report
+            const outCont = document.getElementById('outliersReportContainer');
+            outCont.innerHTML = Object.entries(data.outliers_iqr).map(([feat, info]) => `
+                <div class="bg-slate-900/80 p-3 rounded-lg border border-white/5">
+                    <span class="font-bold text-indigo-400 block">${feat}</span>
+                    <span class="text-slate-400">Outliers: <b>${info.count} (${info.percentage}%)</b></span><br>
+                    <span class="text-slate-400">Fences: [${info.lower_bound}, ${info.upper_bound}]</span>
+                </div>
+            `).join('');
+        }
+
+        async function trainMultipleRegression() {
+            const mode = document.getElementById('regMode').value;
+            const split = document.getElementById('regSplit').value;
+
+            const res = await fetch('/api/regression/multiple', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({mode: mode, test_size: split})
+            });
+            const data = await res.json();
+            const m = data.metrics;
+
+            document.getElementById('reg-r2').textContent = m.test_r2;
+            document.getElementById('reg-mae').textContent = `${m.test_mae} pts`;
+            document.getElementById('reg-rmse').textContent = `${m.test_rmse} pts`;
+            document.getElementById('reg-feats').textContent = `${m.features_count} (${m.encoded_features_count})`;
+
+            Plotly.newPlot('chart-reg-act-pred', data.fig_actual_vs_predicted.data, applyDarkLayout(data.fig_actual_vs_predicted.layout), {responsive: true});
+            Plotly.newPlot('chart-reg-residuals', data.fig_residuals.data, applyDarkLayout(data.fig_residuals.layout), {responsive: true});
+            Plotly.newPlot('chart-reg-coefs', data.fig_coefficients.data, applyDarkLayout(data.fig_coefficients.layout), {responsive: true});
+        }
+
+        async function trainClassifier() {
+            const algo = document.getElementById('clfAlgo').value;
+            const mode = document.getElementById('clfMode').value;
+
+            const res = await fetch('/api/classification/train', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({algorithm: algo, mode: mode, test_size: 0.20, class_weight: 'balanced'})
+            });
+            const data = await res.json();
+            const m = data.metrics;
+
+            document.getElementById('clf-acc').textContent = `${(m.accuracy * 100).toFixed(1)}%`;
+            document.getElementById('clf-rec-fail').textContent = `${(m.recall_fail * 100).toFixed(1)}%`;
+            document.getElementById('clf-f1').textContent = `${(m.f1_macro * 100).toFixed(1)}%`;
+            document.getElementById('clf-auc').textContent = m.roc_auc.toFixed(3);
+
+            Plotly.newPlot('chart-clf-cm', data.fig_confusion_matrix.data, applyDarkLayout(data.fig_confusion_matrix.layout), {responsive: true});
+            Plotly.newPlot('chart-clf-roc', data.fig_roc_curves.data, applyDarkLayout(data.fig_roc_curves.layout), {responsive: true});
+
+            const c = data.confusion_interpretation;
+            document.getElementById('confusionInterpretationCards').innerHTML = `
+                <div class="bg-emerald-950/40 border border-emerald-500/20 p-3 rounded-lg">
+                    <span class="font-bold text-emerald-400 block">${c.true_negatives.term} (${c.true_negatives.count} / ${c.true_negatives.pct}%)</span>
+                    ${c.true_negatives.impact}
+                </div>
+                <div class="bg-rose-950/40 border border-rose-500/20 p-3 rounded-lg">
+                    <span class="font-bold text-rose-400 block">${c.false_positives.term} (${c.false_positives.count} / ${c.false_positives.pct}%)</span>
+                    ${c.false_positives.impact}
+                </div>
+            `;
+        }
+
+        async function runFairnessAudit() {
+            const col = document.getElementById('fairnessCol').value;
+            const res = await fetch('/api/fairness/audit', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({demographic_col: col})
+            });
+            const data = await res.json();
+            const d = data.disparities;
+
+            document.getElementById('fair-ratio').textContent = d.disparate_impact_ratio;
+            document.getElementById('fair-opp').textContent = d.equal_opportunity_difference;
+            document.getElementById('fair-pred').textContent = d.predictive_parity_difference;
+
+            Plotly.newPlot('chart-fairness-bars', data.fig_fairness.data, applyDarkLayout(data.fig_fairness.layout), {responsive: true});
+
+            document.getElementById('tbody-fairness-table').innerHTML = data.fairness_table.map(row => `
+                <tr class="hover:bg-white/5">
+                    <td class="p-2.5 font-bold text-white">${row["Subgroup"]}</td>
+                    <td class="p-2.5">${row["Sample Size (N)"]}</td>
+                    <td class="p-2.5 font-mono text-indigo-400">${row["Selection Rate (Predicted Pass)"]}</td>
+                    <td class="p-2.5">${row["Accuracy"]}</td>
+                    <td class="p-2.5 text-amber-400 font-semibold">${row["Fail Recall (At-Risk Catch)"]}</td>
+                    <td class="p-2.5 text-rose-400">${row["False Positive Rate (FPR)"]}</td>
+                </tr>
+            `).join('');
+        }
+
+        async function runClustering() {
+            const method = document.getElementById('clusterMethod').value;
+            const k = document.getElementById('clusterK').value;
+
+            const res = await fetch('/api/clustering/run', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({method: method, n_clusters: k})
+            });
+            const data = await res.json();
+
+            Plotly.newPlot('chart-cluster-elbow', data.fig_elbow.data, applyDarkLayout(data.fig_elbow.layout), {responsive: true});
+            Plotly.newPlot('chart-cluster-pca', data.fig_pca.data, applyDarkLayout(data.fig_pca.layout), {responsive: true});
+            document.getElementById('clusterDendrogramImg').src = data.dendrogram_base64;
+
+            document.getElementById('tbody-cluster-profiles').innerHTML = data.profiles.map(p => `
+                <tr class="hover:bg-white/5">
+                    <td class="p-2.5 font-bold text-white">${p["Cluster"]}</td>
+                    <td class="p-2.5 font-semibold text-brand-300">${p["Assigned Label"]}</td>
+                    <td class="p-2.5">${p["Students Count"]} (${p["Percentage (%)"]})</td>
+                    <td class="p-2.5 text-emerald-400 font-bold">${p["Pass Rate (%)"]}</td>
+                    <td class="p-2.5 font-mono">${p["Avg Final Grade (G3)"]} / 20</td>
+                    <td class="p-2.5">${p["Avg Study Time"]}</td>
+                    <td class="p-2.5 text-rose-400 font-semibold">${p["Avg Failures"]}</td>
+                    <td class="p-2.5">${p["Avg Absences"]}</td>
+                </tr>
+            `).join('');
+        }
+
+        async function runEnsembleCV() {
+            const res = await fetch('/api/ensemble/cv', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({n_splits: 5, model_type: 'random_forest'})
+            });
+            const data = await res.json();
+            const cv = data.cv_summary;
+
+            document.getElementById('cv-acc').textContent = `${(cv.val_accuracy_mean*100).toFixed(1)}% ± ${(cv.val_accuracy_std*100).toFixed(1)}%`;
+            document.getElementById('cv-rec').textContent = `${(cv.val_fail_recall_mean*100).toFixed(1)}% ± ${(cv.val_fail_recall_std*100).toFixed(1)}%`;
+            document.getElementById('cv-f1').textContent = `${(cv.val_macro_f1_mean*100).toFixed(1)}%`;
+            document.getElementById('cv-gap').textContent = `${(cv.generalization_gap*100).toFixed(1)}%`;
+
+            Plotly.newPlot('chart-rf-importance', data.fig_feature_importances.data, applyDarkLayout(data.fig_feature_importances.layout), {responsive: true});
+        }
+
+        function loadPersona(type) {
+            if (type === 'at_risk') {
+                document.getElementById('p_studytime').value = '1';
+                document.getElementById('p_failures').value = '2';
+                document.getElementById('p_absences').value = '18';
+                document.getElementById('p_schoolsup').value = 'no';
+                document.getElementById('p_higher').value = 'no';
+                document.getElementById('p_internet').value = 'no';
+            } else if (type === 'high_achiever') {
+                document.getElementById('p_studytime').value = '4';
+                document.getElementById('p_failures').value = '0';
+                document.getElementById('p_absences').value = '2';
+                document.getElementById('p_schoolsup').value = 'no';
+                document.getElementById('p_higher').value = 'yes';
+                document.getElementById('p_internet').value = 'yes';
+            } else if (type === 'moderate') {
+                document.getElementById('p_studytime').value = '2';
+                document.getElementById('p_failures').value = '1';
+                document.getElementById('p_absences').value = '8';
+                document.getElementById('p_schoolsup').value = 'yes';
+                document.getElementById('p_higher').value = 'yes';
+            }
+        }
+
+        async function executePrediction() {
+            const sid = document.getElementById('p_id').value;
+            const mode = document.getElementById('p_mode').value;
+
+            const payload = {
+                student_id: sid,
+                mode: mode,
+                features: {
+                    school: document.getElementById('p_school').value,
+                    sex: document.getElementById('p_sex').value,
+                    age: parseInt(document.getElementById('p_age').value),
+                    address: document.getElementById('p_address').value,
+                    famsize: "GT3",
+                    Pstatus: "T",
+                    Medu: parseInt(document.getElementById('p_Medu').value),
+                    Fedu: parseInt(document.getElementById('p_Fedu').value),
+                    Mjob: "other",
+                    Fjob: "other",
+                    reason: "course",
+                    guardian: "mother",
+                    traveltime: 1,
+                    studytime: parseInt(document.getElementById('p_studytime').value),
+                    failures: parseInt(document.getElementById('p_failures').value),
+                    schoolsup: document.getElementById('p_schoolsup').value,
+                    famsup: document.getElementById('p_famsup').value,
+                    paid: document.getElementById('p_paid').value,
+                    activities: "yes",
+                    nursery: "yes",
+                    higher: document.getElementById('p_higher').value,
+                    internet: document.getElementById('p_internet').value,
+                    romantic: "no",
+                    famrel: 4,
+                    freetime: 3,
+                    goout: 3,
+                    Dalc: 1,
+                    Walc: 1,
+                    health: 4,
+                    absences: parseInt(document.getElementById('p_absences').value)
+                }
+            };
+
+            const res = await fetch('/api/prediction/infer', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify(payload)
+            });
+            const data = await res.json();
+
+            document.getElementById('predResultPanel').classList.remove('hidden');
+            document.getElementById('res_student_id').textContent = data.student_id;
+            document.getElementById('res_grade').textContent = `${data.predicted_grade} / 20`;
+            document.getElementById('res_fail_prob').textContent = `${(data.fail_probability * 100).toFixed(1)}%`;
+            document.getElementById('res_pass_prob').textContent = `${(data.pass_probability * 100).toFixed(1)}%`;
+            document.getElementById('res_narrative').textContent = data.narrative;
+
+            // Badges
+            document.getElementById('res_pass_badge').innerHTML = data.predicted_pass
+                ? `<span class="px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">PASSED (G3 ≥ 10)</span>`
+                : `<span class="px-2.5 py-1 rounded-full text-xs font-bold bg-rose-500/20 text-rose-400 border border-rose-500/30">FAILED (G3 < 10)</span>`;
+
+            const rBadge = document.getElementById('res_risk_badge');
+            if (data.risk_category === 'High Risk') {
+                rBadge.innerHTML = `<span class="px-3 py-1.5 rounded-full text-xs font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40">⚠️ High Risk</span>`;
+            } else if (data.risk_category === 'Moderate Risk') {
+                rBadge.innerHTML = `<span class="px-3 py-1.5 rounded-full text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">⚡ Moderate Risk</span>`;
+            } else {
+                rBadge.innerHTML = `<span class="px-3 py-1.5 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">✅ Low Risk</span>`;
+            }
+
+            Plotly.newPlot('chart-xai-contrib', data.fig_contributions.data, applyDarkLayout(data.fig_contributions.layout), {responsive: true});
+
+            document.getElementById('res_recommendations').innerHTML = data.recommendations.map(r => `
+                <div class="bg-slate-900/80 p-2.5 rounded-lg border border-white/5 flex items-start gap-2">
+                    <span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${r.priority === 'Urgent' ? 'bg-rose-500/30 text-rose-300' : (r.priority === 'High' ? 'bg-amber-500/30 text-amber-300' : 'bg-slate-700 text-slate-300')}">${r.priority}</span>
+                    <div>
+                        <span class="font-bold text-white">${r.action}:</span> ${r.details}
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        async function loadHistory() {
+            const res = await fetch('/api/history/list');
+            const data = await res.json();
+            document.getElementById('tbody-history').innerHTML = data.history.map(row => `
+                <tr class="hover:bg-white/5">
+                    <td class="p-2.5 font-mono text-slate-400">#${row.id}</td>
+                    <td class="p-2.5 text-slate-400">${row.timestamp.slice(0, 16)}</td>
+                    <td class="p-2.5 font-semibold text-white">${row.student_ref_id}</td>
+                    <td class="p-2.5 text-slate-400">${row.prediction_mode}</td>
+                    <td class="p-2.5 font-mono">${row.predicted_grade.toFixed(1)} / 20</td>
+                    <td class="p-2.5">${row.predicted_pass ? '<span class="text-emerald-400 font-bold">Pass</span>' : '<span class="text-rose-400 font-bold">Fail</span>'}</td>
+                    <td class="p-2.5 text-amber-400 font-mono">${(row.fail_probability * 100).toFixed(1)}%</td>
+                    <td class="p-2.5"><span class="px-2 py-0.5 rounded text-[10px] font-bold ${row.risk_category === 'High Risk' ? 'bg-rose-500/20 text-rose-400' : (row.risk_category === 'Moderate Risk' ? 'bg-amber-500/20 text-amber-400' : 'bg-emerald-500/20 text-emerald-400')}">${row.risk_category}</span></td>
+                    <td class="p-2.5"><button onclick="deleteHistoryItem(${row.id})" class="text-slate-500 hover:text-rose-400"><i class="fa-solid fa-trash"></i></button></td>
+                </tr>
+            `).join('');
+        }
+
+        async function deleteHistoryItem(id) {
+            await fetch(`/api/history/delete/${id}`, {method: 'DELETE'});
+            loadHistory();
+        }
+
+        async function clearHistory() {
+            if (confirm("Are you sure you want to purge all historical prediction logs?")) {
+                await fetch('/api/history/clear', {method: 'POST'});
+                loadHistory();
+            }
+        }
+
+        // Initialize on load
+        window.onload = initDashboard;
+    </script>
+</body>
+</html>
