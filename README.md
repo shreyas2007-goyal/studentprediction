@@ -1,11 +1,18 @@
-# Student Performance Prediction and Early Warning System Using Machine Learning
+# Student Performance Prediction and Early Warning System (Enterprise MERN Stack + Python ML Engine)
 
-[![Python 3.11+](https://img.shields.io/badge/Python-3.11%20%7C%203.12-blue.svg)](https://www.python.org/)
-[![UI](https://img.shields.io/badge/Interface-FastAPI%20Obsidian%20Dark%20Dashboard-0ea5e9.svg)](http://localhost:8501)
-[![Scikit-Learn](https://img.shields.io/badge/ML-Scikit--Learn-F7931E.svg)](https://scikit-learn.org/)
+[![React 18](https://img.shields.io/badge/Frontend-React%2018%20%2B%20Vite-61DAFB.svg)](https://react.dev/)
+[![Node.js](https://img.shields.io/badge/Backend-Node.js%20%26%20Express-339933.svg)](https://nodejs.org/)
+[![MongoDB](https://img.shields.io/badge/Database-MongoDB%20%26%20Mongoose-47A248.svg)](https://www.mongodb.com/)
+[![Tailwind CSS](https://img.shields.io/badge/Styling-Tailwind%20CSS-06B6D4.svg)](https://tailwindcss.com/)
+[![Scikit-Learn](https://img.shields.io/badge/ML-Python%20Scikit--Learn-F7931E.svg)](https://scikit-learn.org/)
 [![License: Academic](https://img.shields.io/badge/License-Academic%20Project-green.svg)]()
 
-> A production-grade, pure-Python machine learning application designed to model student academic trajectories, classify Pass/Fail status ($G3 \ge 10$), detect academically at-risk students before examinations, audit algorithmic fairness across demographic groups, and provide explainable AI (XAI) feature contribution narratives.
+> A production-grade, enterprise MERN (MongoDB, Express, React, Node.js) platform coupled with a Scikit-Learn Python microservice designed to model student academic trajectories, classify Pass/Fail status ($G3 \ge 10$), detect academically at-risk students before examinations, audit algorithmic fairness across demographic groups, and provide explainable AI (XAI) feature contribution narratives.
+
+---
+
+### 1-Click Launch on Windows
+Double-click **`run_mern.bat`** to start all services and automatically launch the dashboard at **`http://localhost:3000`**!
 
 ---
 
