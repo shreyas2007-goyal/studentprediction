@@ -1,0 +1,11 @@
+{
+  "name": "student-performance-mern",
+  "version": "2.0.0",
+  "description": "Enterprise MERN Stack Platform for Student Performance Prediction and Early Warning System",
+  "scripts": {
+    "server": "cd server && npm start",
+    "client": "cd client && npm run dev",
+    "build": "cd client && npm run build",
+    "seed": "cd server && npm run seed"
+  }
+}
