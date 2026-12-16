@@ -3,7 +3,7 @@ const crypto = require('crypto');
 const router = express.Router();
 const { User } = require('../models');
 
-const TOKEN_SECRET = process.env.AUTH_SECRET || crypto.createHash('sha256').update('campus_analytics_portal_secret_2026').digest('hex');
+const TOKEN_SECRET = process.env.AUTH_SECRET || crypto.createHash('sha256').update('analytics_portal_secret_2026').digest('hex');
 
 function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -41,65 +41,36 @@ function verifySignedToken(token) {
   }
 }
 
-async function ensureSeedUsers() {
+async function ensureDefaultPortalAdmin() {
   try {
     const count = await User.countDocuments();
     if (count === 0) {
       await User.insertMany([
         {
-          user_id: '258269',
-          email: '258269@amrapali.ac.in',
-          name: 'Campus Student',
-          role: 'student',
-          department: 'B.Tech - Computer Science',
-          passwordHash: hashPassword('campus123')
-        },
-        {
-          user_id: 'ADMIN01',
-          email: 'faculty@amrapali.ac.in',
-          name: 'Faculty Coordinator',
-          role: 'faculty',
-          department: 'Academic Analytics',
+          user_id: 'admin',
+          email: 'admin@portal.local',
+          name: 'Portal User',
+          role: 'admin',
+          department: 'Analytics',
           passwordHash: hashPassword('admin123')
         }
       ]);
     }
   } catch (e) {
-    console.warn('[Auth] User seed check skipped:', e.message);
+    console.warn('[Auth] Default user check skipped:', e.message);
   }
 }
 
-// Seed defaults on module load
-setTimeout(ensureSeedUsers, 500);
+setTimeout(ensureDefaultPortalAdmin, 500);
 
-// GET /api/auth/captcha -> Generates random 5-char verification code + signed challenge token
-router.get('/captcha', (req, res) => {
-  const charset = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let code = '';
-  for (let i = 0; i < 5; i++) {
-    code += charset[crypto.randomInt(0, charset.length)];
-  }
-  const captchaToken = signPayload({
-    code,
-    exp: Date.now() + 10 * 60 * 1000 // 10 min validity
-  });
-  res.json({ success: true, code, captchaToken });
-});
-
-// POST /api/auth/login -> Authenticates User ID or Email + Password + CAPTCHA challenge
+// POST /api/auth/login -> Standard User ID / Email + Password sign in
 router.post('/login', async (req, res) => {
   try {
-    await ensureSeedUsers();
-    const { identifier, password, captchaInput, captchaToken } = req.body;
+    await ensureDefaultPortalAdmin();
+    const { identifier, password } = req.body;
 
     if (!identifier || !password) {
       return res.status(400).json({ success: false, error: 'User ID / Email and password are required.' });
-    }
-
-    // Verify signed verification code
-    const challenge = verifySignedToken(captchaToken);
-    if (!challenge || !captchaInput || String(captchaInput).trim().toUpperCase() !== challenge.code) {
-      return res.status(400).json({ success: false, error: 'Invalid or expired security CAPTCHA code.' });
     }
 
     const cleanId = String(identifier).trim();
@@ -109,7 +80,7 @@ router.post('/login', async (req, res) => {
     }
 
     if (!user || !verifyPassword(String(password), user.passwordHash)) {
-      return res.status(401).json({ success: false, error: 'Invalid User ID / Email or password.' });
+      return res.status(401).json({ success: false, error: 'Invalid credentials.' });
     }
 
     const token = signPayload({
@@ -118,7 +89,7 @@ router.post('/login', async (req, res) => {
       name: user.name,
       role: user.role,
       department: user.department,
-      exp: Date.now() + 24 * 60 * 60 * 1000 // 24 hrs
+      exp: Date.now() + 24 * 60 * 60 * 1000
     });
 
     res.json({
@@ -137,7 +108,7 @@ router.post('/login', async (req, res) => {
   }
 });
 
-// POST /api/auth/register -> Register a new campus account
+// POST /api/auth/register -> Register a new portal user
 router.post('/register', async (req, res) => {
   try {
     const { user_id, email, name, password, department } = req.body;
@@ -153,7 +124,7 @@ router.post('/register', async (req, res) => {
       email: String(email).trim().toLowerCase(),
       name: String(name).trim(),
       role: 'student',
-      department: department || 'B.Tech - Computer Science',
+      department: department || 'Analytics',
       passwordHash: hashPassword(String(password))
     });
 
@@ -175,47 +146,6 @@ router.post('/register', async (req, res) => {
         name: created.name,
         role: created.role,
         department: created.department
-      }
-    });
-  } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-// POST /api/auth/google -> Campus Google SSO login handler
-router.post('/google', async (req, res) => {
-  try {
-    await ensureSeedUsers();
-    const { email } = req.body;
-    const cleanEmail = (email || 'faculty@amrapali.ac.in').trim().toLowerCase();
-    let user = await User.findOne({ email: cleanEmail });
-    if (!user) {
-      user = await User.create({
-        user_id: 'G-' + crypto.randomInt(10000, 99999),
-        email: cleanEmail,
-        name: cleanEmail.split('@')[0],
-        role: 'faculty',
-        department: 'Campus SSO',
-        passwordHash: hashPassword(crypto.randomBytes(16).toString('hex'))
-      });
-    }
-    const token = signPayload({
-      user_id: user.user_id,
-      email: user.email,
-      name: user.name,
-      role: user.role,
-      department: user.department,
-      exp: Date.now() + 24 * 60 * 60 * 1000
-    });
-    res.json({
-      success: true,
-      token,
-      user: {
-        user_id: user.user_id,
-        email: user.email,
-        name: user.name,
-        role: user.role,
-        department: user.department
       }
     });
   } catch (err) {

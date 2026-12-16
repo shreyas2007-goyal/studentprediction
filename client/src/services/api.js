@@ -11,10 +11,8 @@ const api = axios.create({
 export const getStats = () => api.get('/stats').then(res => res.data);
 export const getHealth = () => api.get('/health').then(res => res.data);
 
-export const getCaptchaChallenge = () => api.get('/auth/captcha').then(res => res.data);
 export const loginAccount = (payload) => api.post('/auth/login', payload).then(res => res.data);
 export const registerAccount = (payload) => api.post('/auth/register', payload).then(res => res.data);
-export const googleSsoLogin = (email) => api.post('/auth/google', { email }).then(res => res.data);
 export const checkAuthSession = (token) => api.get('/auth/me', {
   headers: { Authorization: `Bearer ${token}` }
 }).then(res => res.data);
