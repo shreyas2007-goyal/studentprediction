@@ -1,103 +1,132 @@
 import React, { useState, useEffect } from 'react';
-import Sidebar from './components/Sidebar';
-import Header from './components/Header';
+import LeftProfileColumn from './components/LeftProfileColumn';
+import TopBar from './components/TopBar';
 import Dashboard from './pages/Dashboard';
 import Predictor from './pages/Predictor';
 import Students from './pages/Students';
+import DataCleaning from './pages/DataCleaning';
 import Analytics from './pages/Analytics';
 import ModelLab from './pages/ModelLab';
 import History from './pages/History';
 import About from './pages/About';
-import { getStats, switchCohort } from './services/api';
+import { getStats, getStudents, switchCohort } from './services/api';
+
+const PAGE_TITLES = {
+  dashboard: 'Student Performance Analytics',
+  predictor: 'Early Warning Risk Predictor',
+  students: 'Student Cohort Directory',
+  cleaning: 'Data Cleaning & Preprocessing',
+  analytics: 'Exploratory Data Analysis',
+  modellab: 'ML Algorithm & Fairness Lab',
+  history: 'Prediction Audit Log',
+  about: 'Academic Theory & Viva FAQ'
+};
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [activeCohort, setActiveCohort] = useState('Mathematics');
   const [stats, setStats] = useState(null);
+  const [studentsList, setStudentsList] = useState([]);
+  const [selectedStudent, setSelectedStudent] = useState(null);
 
-  const loadStats = async () => {
+  const loadGlobalData = async () => {
     try {
-      const res = await getStats();
-      if (res?.success) setStats(res.data);
+      const [statsRes, studentsRes] = await Promise.all([
+        getStats().catch(() => null),
+        getStudents({ page: 1, limit: 40, cohort: activeCohort }).catch(() => null)
+      ]);
+      if (statsRes?.success) {
+        setStats(statsRes.data);
+      }
+      if (studentsRes?.success && studentsRes.data.length > 0) {
+        setStudentsList(studentsRes.data);
+        setSelectedStudent(prev =>
+          prev && prev.cohort === activeCohort ? prev : studentsRes.data[0]
+        );
+      }
     } catch (e) {
       console.error(e);
     }
   };
 
   useEffect(() => {
-    loadStats();
+    loadGlobalData();
   }, [activeCohort]);
 
   const handleCohortSwitch = async (cohort) => {
     setActiveCohort(cohort);
     try {
       await switchCohort(cohort);
-      loadStats();
+      loadGlobalData();
     } catch (e) {
       console.error(e);
     }
   };
 
-  const getPageTitle = () => {
-    switch (activeTab) {
-      case 'dashboard':
-        return { title: 'Executive Overview', subtitle: 'Academic Performance & Early Warning Dashboard' };
-      case 'predictor':
-        return { title: 'Early Warning Predictor', subtitle: 'Dual Temporal Inference & Local XAI Attributions' };
-      case 'students':
-        return { title: 'Student Management Directory', subtitle: 'ACID Persisted MongoDB Records & Batch Prediction' };
-      case 'analytics':
-        return { title: 'Exploratory Data Analysis', subtitle: 'Correlation Matrices, Density Plots & Cohort Comparisons' };
-      case 'modellab':
-        return { title: 'Machine Learning Algorithm Lab', subtitle: 'Regression, Classification, Fairness Audits & Clustering' };
-      case 'history':
-        return { title: 'Prediction Audit Log', subtitle: 'Historical Inferences & Multi-Format Institutional Reports' };
-      case 'about':
-        return { title: 'Academic Theory & Viva Guide', subtitle: 'System Architecture, Mathematical Models & Defense FAQs' };
-      default:
-        return { title: 'Student Performance Intelligence', subtitle: 'Machine Learning Platform' };
-    }
-  };
-
-  const pageInfo = getPageTitle();
+  const passRate = stats?.pythonState?.pass_pct ?? (activeCohort === 'Portuguese' ? 84.6 : 67.1);
 
   return (
-    <div className="flex min-h-screen bg-[#0a0e17] text-slate-100 font-sans">
-      {/* Persistent Glass Navigation Sidebar */}
-      <Sidebar activeTab={activeTab} setActiveTab={setActiveTab} stats={stats} />
-
-      {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0 overflow-y-auto">
-        <Header
-          activeCohort={activeCohort}
-          onCohortSwitch={handleCohortSwitch}
-          title={pageInfo.title}
-          subtitle={pageInfo.subtitle}
+    <div className="min-h-screen bg-[#F4F6FA] text-[#1D2433]">
+      <div className="max-w-[1440px] mx-auto p-4 lg:p-6 flex flex-col lg:flex-row gap-5 items-start">
+        {/* Left Fixed Profile & KPI Column matching design mockup */}
+        <LeftProfileColumn
+          activeTab={activeTab}
+          setActiveTab={setActiveTab}
+          stats={stats}
+          studentsList={studentsList}
+          selectedStudent={selectedStudent}
+          onSelectStudent={setSelectedStudent}
         />
 
-        <main className="flex-1 pb-16">
-          {activeTab === 'dashboard' && (
-            <Dashboard setActiveTab={setActiveTab} activeCohort={activeCohort} />
-          )}
-          {activeTab === 'predictor' && (
-            <Predictor activeCohort={activeCohort} onPredictionSaved={loadStats} />
-          )}
-          {activeTab === 'students' && (
-            <Students activeCohort={activeCohort} />
-          )}
-          {activeTab === 'analytics' && (
-            <Analytics activeCohort={activeCohort} />
-          )}
-          {activeTab === 'modellab' && (
-            <ModelLab activeCohort={activeCohort} />
-          )}
-          {activeTab === 'history' && (
-            <History />
-          )}
-          {activeTab === 'about' && (
-            <About />
-          )}
-        </main>
+        {/* Right Main Workspace */}
+        <div className="flex-1 min-w-0 w-full space-y-5">
+          <TopBar
+            activeTab={activeTab}
+            setActiveTab={setActiveTab}
+            activeCohort={activeCohort}
+            onCohortSwitch={handleCohortSwitch}
+            passRate={passRate}
+            pageTitle={PAGE_TITLES[activeTab] || 'Student Performance Analytics'}
+          />
+
+          <main>
+            {activeTab === 'dashboard' && (
+              <Dashboard
+                activeCohort={activeCohort}
+                onCohortSwitch={handleCohortSwitch}
+                selectedStudent={selectedStudent}
+                setActiveTab={setActiveTab}
+              />
+            )}
+            {activeTab === 'predictor' && (
+              <Predictor activeCohort={activeCohort} onPredictionSaved={loadGlobalData} />
+            )}
+            {activeTab === 'students' && (
+              <Students
+                activeCohort={activeCohort}
+                onSelectStudentForProfile={(stu) => {
+                  setSelectedStudent(stu);
+                  setActiveTab('dashboard');
+                }}
+              />
+            )}
+            {activeTab === 'cleaning' && (
+              <DataCleaning activeCohort={activeCohort} />
+            )}
+            {activeTab === 'analytics' && (
+              <Analytics activeCohort={activeCohort} />
+            )}
+            {activeTab === 'modellab' && (
+              <ModelLab activeCohort={activeCohort} />
+            )}
+            {activeTab === 'history' && (
+              <History />
+            )}
+            {activeTab === 'about' && (
+              <About />
+            )}
+          </main>
+        </div>
       </div>
     </div>
   );

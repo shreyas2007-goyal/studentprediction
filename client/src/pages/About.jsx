@@ -1,121 +1,91 @@
 import React from 'react';
-import {
-  GraduationCap,
-  BookOpen,
-  HelpCircle,
-  ShieldAlert,
-  Code2,
-  FileCheck2
-} from 'lucide-react';
+import { GraduationCap, HelpCircle, Code2, ArrowRight } from 'lucide-react';
 
 export default function About() {
+  const workflowSteps = [
+    { step: '1. Ingestion', desc: 'UCI Math (395) & Portuguese (649) CSVs', color: 'pastel-kpi-lavender' },
+    { step: '2. Cleaning', desc: 'SimpleImputer + Outlier Audit + ColumnTransformer', color: 'pastel-kpi-mint' },
+    { step: '3. Leakage Gate', desc: 'Early Warning (No G1/G2) vs Academic Stage', color: 'pastel-kpi-coral' },
+    { step: '4. Modeling & XAI', desc: 'OLS, Logistic, Tree, SVM, K-Means & Fair Audit', color: 'pastel-kpi-lavender' }
+  ];
+
   const faqs = [
     {
       q: 'Why separate Regression and Classification workflows?',
-      a: 'Regression predicts the exact continuous grade (G3 in [0, 20]), which is critical for identifying honors candidates and measuring score variance. Classification applies an institutional threshold (Pass: G3 >= 10, Fail: G3 < 10) to compute calibrated failure probabilities and trigger early academic counseling.'
+      a: 'Regression estimates the exact continuous examination grade (G3 on 0–20), aiding scholarship and rank tracking. Classification applies the passing cutoff (Pass: G3 ≥ 10, Fail: G3 < 10) to compute failure risk probabilities for early academic counseling.'
     },
     {
       q: 'How does the system strictly prevent target leakage?',
-      a: 'In Early Warning Mode, midterm examination scores (G1 and G2) are strictly excluded from the feature space, along with any features derived from G3. This ensures the model only uses enrollment, behavioral, and demographic indicators available prior to midterms.'
+      a: 'G3 is never included among predictors. Furthermore, Early Warning Mode removes midterm grades (G1 and G2) so pre-semester predictions rely strictly on student enrollment, attendance, study habits, and family support.'
     },
     {
-      q: 'Why prioritize Fail-Recall over Accuracy in early warning systems?',
-      a: 'A False Negative (predicting Pass for a student who ultimately fails) represents a severe pedagogical failure because that student receives no intervention. A False Positive (predicting Fail for a student who passes) simply results in extra tutoring with zero harm. Therefore, Fail-Recall is the primary optimization metric.'
+      q: 'Why prioritize Fail Recall over raw Accuracy in early-warning models?',
+      a: 'Missing an academically struggling student (False Negative for Fail) carries a severe pedagogical cost because intervention never occurs. A false alarm simply provides extra tutoring, so Fail Recall is prioritized.'
     },
     {
-      q: 'How is algorithmic fairness evaluated?',
-      a: 'The system computes the Disparate Impact Ratio across sensitive attributes (Gender, Residence, Parental Education) using the EEOC 80% Four-Fifths rule. It also evaluates Equal Opportunity Difference to verify that the true positive rate is balanced across demographic subgroups.'
-    },
-    {
-      q: 'Why is the MERN stack coupled with a Python ML engine?',
-      a: 'This represents enterprise microservice architecture: MongoDB provides flexible document storage for student records and audit trails; Express.js provides a high-throughput REST API; React delivers a rich, responsive user interface; and Python serves the mathematical estimators (Scikit-Learn, SciPy).'
+      q: 'How is demographic fairness evaluated across student subgroups?',
+      a: 'The platform audits Gender, School, Urban/Rural Residence, and Parental Education against the EEOC 80% Four-Fifths rule (Disparate Impact ≥ 0.80) alongside Equal Opportunity Difference.'
     }
   ];
 
   return (
-    <div className="p-8 max-w-7xl mx-auto space-y-8">
-      {/* Header */}
-      <div>
-        <h2 className="text-2xl font-extrabold text-white tracking-tight flex items-center gap-2">
-          <GraduationCap className="w-6 h-6 text-cyan-400" />
-          Academic Theory, Architecture & Viva Voce Guide
+    <div className="space-y-5">
+      <div className="sa-card p-5">
+        <h2 className="text-base font-extrabold text-[#1D2433] flex items-center gap-2">
+          <GraduationCap className="w-5 h-5 text-[#5267F2]" />
+          Module 1 & Academic Architecture: Theory & Viva Defense Guide
         </h2>
-        <p className="text-xs text-slate-400 mt-1">
-          Theoretical foundation and defense questions for academic examiners and evaluators.
+        <p className="text-xs text-[#8A94A6] mt-0.5">
+          Machine Learning pipeline specifications, mathematical formulations, and examiner FAQs
         </p>
+
+        {/* Visual Pipeline Strip */}
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mt-5">
+          {workflowSteps.map((w, i) => (
+            <div key={i} className={`${w.color} rounded-2xl p-4 relative`}>
+              <span className="text-xs font-extrabold text-[#1D2433] block">{w.step}</span>
+              <p className="text-[11px] text-[#525E75] mt-1 leading-snug">{w.desc}</p>
+            </div>
+          ))}
+        </div>
       </div>
 
-      {/* Mathematical Formulations */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        <div className="p-6 rounded-3xl glass-panel space-y-3 border border-white/5">
-          <div className="flex items-center gap-2 text-cyan-400 font-bold text-sm">
+      {/* Formulations Grid */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+        <div className="sa-card p-5 space-y-2.5">
+          <div className="flex items-center gap-2 text-xs font-extrabold text-[#5267F2]">
             <Code2 className="w-4 h-4" />
-            1. Multiple Linear Regression (OLS)
+            Multiple Linear Regression (OLS)
           </div>
-          <p className="text-xs text-slate-300 leading-relaxed font-mono bg-slate-900/80 p-3 rounded-xl border border-white/5">
+          <p className="text-xs font-mono font-bold text-[#1D2433] bg-[#F7F9FC] p-3 rounded-xl border border-[#EDF1F7]">
             ŷ = β₀ + β₁x₁ + β₂x₂ + ... + βₚxₚ
           </p>
-          <p className="text-xs text-slate-400 leading-relaxed">
-            Minimizes the Residual Sum of Squares (RSS). Coefficients are standardized to enable direct comparison of feature effect sizes on final grades.
-          </p>
+          <p className="text-xs text-[#64748B]">Minimizes residual sum of squares for continuous grade prediction on 0–20 scale.</p>
         </div>
 
-        <div className="p-6 rounded-3xl glass-panel space-y-3 border border-white/5">
-          <div className="flex items-center gap-2 text-emerald-400 font-bold text-sm">
+        <div className="sa-card p-5 space-y-2.5">
+          <div className="flex items-center gap-2 text-xs font-extrabold text-[#289E68]">
             <Code2 className="w-4 h-4" />
-            2. Logistic Sigmoid Function
+            Logistic Regression Probability
           </div>
-          <p className="text-xs text-slate-300 leading-relaxed font-mono bg-slate-900/80 p-3 rounded-xl border border-white/5">
-            P(Pass | x) = 1 / (1 + e^(-(wᵀx + b)))
+          <p className="text-xs font-mono font-bold text-[#1D2433] bg-[#F7F9FC] p-3 rounded-xl border border-[#EDF1F7]">
+            P(Pass | x) = 1 / (1 + exp(-(wᵀx + b)))
           </p>
-          <p className="text-xs text-slate-400 leading-relaxed">
-            Maps arbitrary real linear combinations into calibrated probabilities bounded in [0, 1], with standard threshold 0.5 defining Pass vs Fail.
-          </p>
-        </div>
-
-        <div className="p-6 rounded-3xl glass-panel space-y-3 border border-white/5">
-          <div className="flex items-center gap-2 text-purple-400 font-bold text-sm">
-            <Code2 className="w-4 h-4" />
-            3. EEOC 80% Four-Fifths Fairness Rule
-          </div>
-          <p className="text-xs text-slate-300 leading-relaxed font-mono bg-slate-900/80 p-3 rounded-xl border border-white/5">
-            Disparate Impact = P(Pass | Group A) / P(Pass | Group B) ≥ 0.80
-          </p>
-          <p className="text-xs text-slate-400 leading-relaxed">
-            Standard regulatory criterion establishing that favorable outcomes for an unprivileged demographic group must equal at least 80% of the reference group rate.
-          </p>
-        </div>
-
-        <div className="p-6 rounded-3xl glass-panel space-y-3 border border-white/5">
-          <div className="flex items-center gap-2 text-amber-400 font-bold text-sm">
-            <Code2 className="w-4 h-4" />
-            4. Silhouette Coefficient
-          </div>
-          <p className="text-xs text-slate-300 leading-relaxed font-mono bg-slate-900/80 p-3 rounded-xl border border-white/5">
-            s(i) = (b(i) - a(i)) / max(a(i), b(i)) ∈ [-1, +1]
-          </p>
-          <p className="text-xs text-slate-400 leading-relaxed">
-            Evaluates cluster separation and intra-cluster cohesion for unsupervised K-Means and Hierarchical Agglomerative clustering.
-          </p>
+          <p className="text-xs text-[#64748B]">Outputs calibrated probabilities bounded in [0, 1] for three-tier risk stratification.</p>
         </div>
       </div>
 
-      {/* Viva Voce Defense FAQ */}
-      <div className="p-6 rounded-3xl glass-panel space-y-5">
-        <h3 className="text-base font-bold text-white flex items-center gap-2">
-          <HelpCircle className="w-4 h-4 text-cyan-400" />
-          Viva Voce Defense & Examiner Examination Guide
+      {/* Viva FAQs */}
+      <div className="sa-card p-5 space-y-3">
+        <h3 className="text-sm font-bold text-[#1D2433] flex items-center gap-2">
+          <HelpCircle className="w-4 h-4 text-[#8574F7]" />
+          Viva Voce Defense Questions
         </h3>
-        <div className="space-y-4">
+        <div className="space-y-3">
           {faqs.map((faq, idx) => (
-            <div key={idx} className="p-4 rounded-2xl bg-slate-900/60 border border-white/5 space-y-2">
-              <h4 className="text-xs font-bold text-cyan-300 flex items-start gap-2">
-                <span className="font-mono text-cyan-500">Q{idx + 1}:</span>
-                {faq.q}
-              </h4>
-              <p className="text-xs text-slate-300 leading-relaxed pl-6">
-                {faq.a}
-              </p>
+            <div key={idx} className="p-4 rounded-xl bg-[#F9FAFD] border border-[#EDF1F7] space-y-1">
+              <h4 className="text-xs font-bold text-[#5267F2]">Q{idx + 1}: {faq.q}</h4>
+              <p className="text-xs text-[#525E75] leading-relaxed">{faq.a}</p>
             </div>
           ))}
         </div>

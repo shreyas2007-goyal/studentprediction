@@ -50,8 +50,8 @@ if not exist "client\node_modules" (
 echo [4/4] Launching Express & MongoDB API Server (Port 5000)...
 start "MERN Express API (5000)" /min cmd /c "cd /d "%~dp0server" && node index.js"
 
-:: 6. Launch Vite React Frontend (Port 3000)
-start "React Vite Frontend (3000)" /min cmd /c "cd /d "%~dp0client" && npm.cmd run dev"
+:: 6. Launch Vite React Frontend (Port 3001)
+start "React Vite Frontend (3001)" /min cmd /c "cd /d "%~dp0client" && npm.cmd run dev"
 
 timeout /t 2 /nobreak >nul
 
@@ -59,7 +59,7 @@ echo.
 echo ===============================================================================
 echo   ALL MERN SERVICES SUCCESSFULLY INITIALIZED!
 echo   -----------------------------------------------------------------------------
-echo   * React Client:      http://localhost:3000
+echo   * React Client:      http://localhost:3001
 echo   * Express Server:    http://localhost:5000
 echo   * Python ML Engine:  http://localhost:8501
 echo   * Database:          MongoDB / Resilient Embedded Document Store
@@ -67,7 +67,7 @@ echo ===========================================================================
 echo.
 
 :: Automatically open default web browser
-start "" http://localhost:3000
+start "" http://localhost:3001
 
 echo Application is now live in your browser.
 echo Press any key to stop all background server windows...

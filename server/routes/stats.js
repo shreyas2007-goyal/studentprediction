@@ -14,15 +14,16 @@ router.get('/', async (req, res) => {
     const lowRiskCount = await Student.countDocuments({ risk_level: 'Low Risk' });
     const totalPredictions = await Prediction.countDocuments();
 
-    // Check Python ML Engine health
     const pythonUrl = process.env.PYTHON_API_URL || 'http://127.0.0.1:8501';
     let pythonStatus = 'Offline';
     let activeCohort = 'Mathematics';
+    let pythonState = null;
     try {
-      const pyRes = await axios.get(`${pythonUrl}/api/state`, { timeout: 1500 });
+      const pyRes = await axios.get(`${pythonUrl}/api/state`, { timeout: 2000 });
       if (pyRes.status === 200) {
         pythonStatus = 'Online (Scikit-Learn)';
-        activeCohort = pyRes.data?.cohort || 'Mathematics';
+        pythonState = pyRes.data;
+        activeCohort = pyRes.data?.active_dataset_name || pyRes.data?.cohort || 'Mathematics';
       }
     } catch (e) {
       pythonStatus = 'Standby / Offline';
@@ -39,6 +40,7 @@ router.get('/', async (req, res) => {
         lowRiskCount,
         totalPredictions,
         activeCohort,
+        pythonState,
         dbStatus: getStatus(),
         pythonStatus
       }

@@ -5,25 +5,25 @@ export default function RiskBadge({ level }) {
 
   if (level.includes('High') || level.includes('At-Risk')) {
     return (
-      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-500/15 text-rose-400 border border-rose-500/30">
-        <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse"></span>
-        High Risk (At-Risk)
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-[#FCEFEB] text-[#D95344] border border-[#F8D4CD]">
+        <span className="w-1.5 h-1.5 rounded-full bg-[#EE786A] animate-pulse"></span>
+        High Risk
       </span>
     );
   }
 
   if (level.includes('Moderate')) {
     return (
-      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-400 border border-amber-500/30">
-        <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-[#FDF2EB] text-[#D9773E] border border-[#FADCC8]">
+        <span className="w-1.5 h-1.5 rounded-full bg-[#F5A479]"></span>
         Moderate Risk
       </span>
     );
   }
 
   return (
-    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-[#EAF8F1] text-[#289E68] border border-[#CAEDDC]">
+      <span className="w-1.5 h-1.5 rounded-full bg-[#49C98E]"></span>
       Low Risk
     </span>
   );

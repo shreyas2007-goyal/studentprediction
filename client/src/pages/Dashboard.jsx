@@ -1,236 +1,369 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Users,
-  AlertTriangle,
-  Award,
-  CheckCircle2,
-  TrendingUp,
-  Brain,
-  ShieldCheck,
-  ChevronRight,
-  Sparkles,
-  ArrowUpRight
-} from 'lucide-react';
-import MetricCard from '../components/MetricCard';
-import RiskBadge from '../components/RiskBadge';
-import { getStats, getMLDatasets } from '../services/api';
+  DonutRingChart,
+  SegmentedHorizontalBars,
+  VerticalStackedColumnGroups,
+  RadarBenchmarkChart
+} from '../components/Charts';
+import { getDashboardSummary } from '../services/api';
 
-export default function Dashboard({ setActiveTab, activeCohort }) {
-  const [stats, setStats] = useState(null);
-  const [datasets, setDatasets] = useState(null);
+export default function Dashboard({
+  activeCohort,
+  onCohortSwitch,
+  selectedStudent,
+  setActiveTab
+}) {
+  const [summary, setSummary] = useState(null);
+  const [showPercent, setShowPercent] = useState(false);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let active = true;
     async function load() {
+      setLoading(true);
       try {
-        const [statsData, datasetsData] = await Promise.all([
-          getStats(),
-          getMLDatasets().catch(() => null)
-        ]);
-        if (statsData?.success) setStats(statsData.data);
-        if (datasetsData?.success) setDatasets(datasetsData.data);
+        const res = await getDashboardSummary();
+        if (active && res?.success) {
+          setSummary(res.data);
+        }
       } catch (e) {
-        console.error(e);
+        console.error('Failed to load dashboard summary:', e);
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     }
     load();
+    return () => { active = false; };
   }, [activeCohort]);
 
-  const total = stats?.totalStudents || 1044;
-  const highRisk = stats?.highRiskCount || 263;
-  const modRisk = stats?.modRiskCount || 339;
-  const lowRisk = stats?.lowRiskCount || 442;
-  const passRate = Math.round(((lowRisk + modRisk * 0.7) / total) * 100);
+  // Extract Cohort Table & Bar Rows from live Python summary
+  const cohorts = summary?.cohorts || {
+    Mathematics: { total: 395, low_risk: 192, moderate_risk: 73, high_risk: 130, mean_g3: 10.42, pass_rate: 67.1, fail_rate: 32.9 },
+    Portuguese: { total: 649, low_risk: 441, moderate_risk: 108, high_risk: 100, mean_g3: 11.91, pass_rate: 84.6, fail_rate: 15.4 },
+    Combined: { total: 1044, low_risk: 633, moderate_risk: 181, high_risk: 230, mean_g3: 11.34, pass_rate: 78.0, fail_rate: 22.0 }
+  };
+
+  const activeStats = cohorts[activeCohort] || cohorts.Mathematics;
+
+  const horizontalCohortRows = (summary?.cohort_completion_bars || [
+    { label: 'Mathematics', color: '#8273F6', ...cohorts.Mathematics },
+    { label: 'Portuguese', color: '#5267F2', ...cohorts.Portuguese },
+    { label: 'Combined', color: '#F5A479', ...cohorts.Combined }
+  ]).map(item => ({
+    label: item.label,
+    color: item.color,
+    total: item.total,
+    pass: item.low_risk,
+    borderline: item.moderate_risk,
+    fail: item.high_risk
+  }));
+
+  const studytimeRows = (summary?.studytime_bars || [
+    { label: 'Study <2h', total: 105, pass_strong: 48, borderline: 20, at_risk: 37 },
+    { label: 'Study 2-5h', total: 198, pass_strong: 96, borderline: 39, at_risk: 63 },
+    { label: 'Study >5h', total: 92, pass_strong: 48, borderline: 14, at_risk: 30 }
+  ]).map((s, idx) => ({
+    label: s.label,
+    color: ['#EE786A', '#5267F2', '#49C98E'][idx % 3],
+    total: s.total,
+    pass: s.pass_strong,
+    borderline: s.borderline,
+    fail: s.at_risk
+  }));
+
+  const donutSegments = [
+    { label: 'Strong Pass (≥12)', value: activeStats.low_risk, color: '#8574F7' },
+    { label: 'Borderline (10–11)', value: activeStats.moderate_risk, color: '#F5A479' },
+    { label: 'At-Risk Fail (<10)', value: activeStats.high_risk, color: '#4B56C0' },
+  ];
+
+  // Build dynamic student normalized values (0-100) for Dual Radar Charts
+  const stu = selectedStudent || {
+    name: 'Liam Silva',
+    G1: 14,
+    G2: 14,
+    G3: 14,
+    studytime: 3,
+    absences: 4,
+    failures: 0,
+    Medu: 4,
+    Fedu: 3,
+    famrel: 4,
+    health: 4,
+    Walc: 1
+  };
+
+  const clampPct = (v) => Math.max(5, Math.min(100, Math.round(v)));
+  const b5 = summary?.benchmark_5axis || {
+    'G1 Midterm': 54.5,
+    'G2 Midterm': 53.6,
+    'Final G3': 52.1,
+    'Study Focus': 50.9,
+    'Attendance': 81.0
+  };
+
+  const radarAcademicAxes = [
+    { label: 'G1 Midterm', benchmark: b5['G1 Midterm'], student: clampPct(((stu.G1 ?? 11) / 20) * 100) },
+    { label: 'G2 Midterm', benchmark: b5['G2 Midterm'], student: clampPct(((stu.G2 ?? 11) / 20) * 100) },
+    { label: 'Final G3', benchmark: b5['Final G3'], student: clampPct(((stu.G3 ?? 11) / 20) * 100) },
+    { label: 'Study Focus', benchmark: b5['Study Focus'], student: clampPct(((stu.studytime ?? 2) / 4) * 100) },
+    { label: 'Attendance', benchmark: b5['Attendance'], student: clampPct(100 - ((stu.absences ?? 4) / 30) * 100) },
+  ];
+
+  const b8 = summary?.benchmark_8axis || {
+    'Study Time': 51.0,
+    'Pass History': 88.9,
+    'Attendance': 81.0,
+    'Mother Ed': 68.7,
+    'Father Ed': 63.0,
+    'Family Rel': 78.9,
+    'Health': 71.1,
+    'Low Alcohol': 54.2
+  };
+
+  const radarCompetencyAxes = [
+    { label: 'Study Time', benchmark: b8['Study Time'], student: clampPct(((stu.studytime ?? 2) / 4) * 100) },
+    { label: 'Pass History', benchmark: b8['Pass History'], student: clampPct(100 - ((stu.failures ?? 0) / 3) * 100) },
+    { label: 'Attendance', benchmark: b8['Attendance'], student: clampPct(100 - ((stu.absences ?? 4) / 30) * 100) },
+    { label: 'Mother Ed', benchmark: b8['Mother Ed'], student: clampPct(((stu.Medu ?? 2) / 4) * 100) },
+    { label: 'Father Ed', benchmark: b8['Father Ed'], student: clampPct(((stu.Fedu ?? 2) / 4) * 100) },
+    { label: 'Family Rel', benchmark: b8['Family Rel'], student: clampPct(((stu.famrel ?? 4) / 5) * 100) },
+    { label: 'Health', benchmark: b8['Health'], student: clampPct(((stu.health ?? 4) / 5) * 100) },
+    { label: 'Low Alcohol', benchmark: b8['Low Alcohol'], student: clampPct(100 - ((stu.Walc ?? 1) / 5) * 100) },
+  ];
+
+  const periodCols = summary?.period_difficulty_columns || [
+    {
+      stage: 'Period 1 (G1)',
+      columns: [
+        { group: 'Low', total: 105, low_risk: 44, moderate_risk: 22, high_risk: 39 },
+        { group: 'Med', total: 198, low_risk: 86, moderate_risk: 42, high_risk: 70 },
+        { group: 'High', total: 92, low_risk: 52, moderate_risk: 19, high_risk: 21 }
+      ]
+    },
+    {
+      stage: 'Period 2 (G2)',
+      columns: [
+        { group: 'Low', total: 105, low_risk: 42, moderate_risk: 21, high_risk: 42 },
+        { group: 'Med', total: 198, low_risk: 92, moderate_risk: 40, high_risk: 66 },
+        { group: 'High', total: 92, low_risk: 56, moderate_risk: 16, high_risk: 20 }
+      ]
+    },
+    {
+      stage: 'Final (G3)',
+      columns: [
+        { group: 'Low', total: 105, low_risk: 48, moderate_risk: 20, high_risk: 37 },
+        { group: 'Med', total: 198, low_risk: 96, moderate_risk: 39, high_risk: 63 },
+        { group: 'High', total: 92, low_risk: 48, moderate_risk: 14, high_risk: 30 }
+      ]
+    }
+  ];
 
   return (
-    <div className="p-8 space-y-8 max-w-7xl mx-auto">
-      {/* Hero Welcome Banner */}
-      <div className="relative overflow-hidden rounded-3xl p-8 bg-gradient-to-r from-cyan-950/40 via-blue-950/20 to-slate-900 border border-cyan-500/20">
-        <div className="relative z-10 max-w-2xl">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-xs font-semibold text-cyan-400 mb-4">
-            <Sparkles className="w-3.5 h-3.5" />
-            MERN Stack + Scikit-Learn AI Platform
-          </div>
-          <h2 className="text-3xl font-extrabold text-white tracking-tight">
-            Student Performance & Early Warning Intelligence
+    <div className="space-y-5">
+      {/* Section Header + "View in Percentage (%)" Pill Toggle matching screenshot */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+        <div>
+          <h2 className="text-base font-extrabold text-[#1D2433]">
+            Cohort Performance & Early Warning Analysis
           </h2>
-          <p className="mt-2 text-sm text-slate-300 leading-relaxed">
-            Continuously auditing student academic indicators, forecasting final examination scores ($G3 \in [0, 20]$),
-            flagging vulnerable students before exams with Explainable AI (XAI), and enforcing demographic fairness.
+          <p className="text-xs text-[#8A94A6]">
+            Independent Mathematics & Portuguese evaluation · Active Cohort: <strong className="text-[#5267F2]">{activeCohort}</strong>
           </p>
-          <div className="mt-6 flex items-center gap-3">
+        </div>
+
+        <label className="inline-flex items-center gap-2.5 cursor-pointer select-none bg-white px-3 py-1.5 rounded-xl border border-[#EAEFF6] shadow-soft">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={showPercent}
+            onClick={() => setShowPercent(p => !p)}
+            className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+              showPercent ? 'bg-[#5267F2]' : 'bg-[#CBD5E1]'
+            }`}
+          >
+            <span
+              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                showPercent ? 'translate-x-[18px]' : 'translate-x-[3px]'
+              }`}
+            />
+          </button>
+          <span className="text-xs font-semibold text-[#525E75]">View in Percentage (%)</span>
+        </label>
+      </div>
+
+      {/* ROW 1: Peach-Header Cohort Table (5 cols) + Horizontal Stacked Progress Bars (7 cols) */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+        {/* Left: Cohort Table Card matching peach-header table */}
+        <div className="xl:col-span-5 sa-card p-5 flex flex-col justify-between">
+          <div>
+            <div className="rounded-xl overflow-hidden border border-[#F5E1DC]">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#FCEEEB] text-[#1D2433] font-bold">
+                  <tr>
+                    <th className="py-2.5 px-3.5">Cohort / Group</th>
+                    <th className="py-2.5 px-3 text-center">Mean G3</th>
+                    <th className="py-2.5 px-3.5 text-right">
+                      {showPercent ? 'Pass Rate' : 'No. of Students'}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F1F4F9] text-[#525E75] bg-white">
+                  {[
+                    { key: 'Mathematics', label: 'Mathematics', stats: cohorts.Mathematics },
+                    { key: 'Portuguese', label: 'Portuguese', stats: cohorts.Portuguese },
+                    { key: 'Combined', label: 'Combined Dataset', stats: cohorts.Combined }
+                  ].map((row) => {
+                    const isSelected = activeCohort === row.key;
+                    return (
+                      <tr
+                        key={row.key}
+                        onClick={() => row.key !== 'Combined' && onCohortSwitch(row.key)}
+                        className={`transition-colors ${
+                          row.key !== 'Combined' ? 'cursor-pointer hover:bg-[#F7F9FC]' : ''
+                        } ${isSelected ? 'bg-[#EEF0FE]/60' : ''}`}
+                      >
+                        <td className="py-3 px-3.5 font-bold text-[#1D2433] flex items-center gap-2">
+                          <span
+                            className={`w-2 h-2 rounded-full ${
+                              row.key === 'Mathematics'
+                                ? 'bg-[#8574F7]'
+                                : row.key === 'Portuguese'
+                                ? 'bg-[#5267F2]'
+                                : 'bg-[#F5A479]'
+                            }`}
+                          ></span>
+                          {row.label}
+                        </td>
+                        <td className="py-3 px-3 text-center font-bold text-[#1D2433] tabular-nums">
+                          {row.stats.mean_g3}
+                        </td>
+                        <td className="py-3 px-3.5 text-right font-semibold text-[#64748B] tabular-nums">
+                          {showPercent ? `${row.stats.pass_rate}%` : row.stats.total}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="mt-4 pt-3 border-t border-[#F1F4F9] flex items-center justify-between text-[11px] text-[#8A94A6]">
+            <span>Click Mathematics or Portuguese row to switch cohort</span>
             <button
               onClick={() => setActiveTab('predictor')}
-              className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs transition-all shadow-lg shadow-cyan-500/20"
+              className="font-bold text-[#5267F2] hover:underline"
             >
-              <Brain className="w-4 h-4" />
-              Launch Risk Predictor
-            </button>
-            <button
-              onClick={() => setActiveTab('students')}
-              className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-white font-medium text-xs border border-white/10 transition-all"
-            >
-              <Users className="w-4 h-4" />
-              Browse Student Directory
+              Predict Student →
             </button>
           </div>
         </div>
-        <div className="absolute -right-12 -bottom-12 w-96 h-96 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none"></div>
-      </div>
 
-      {/* KPI Cards Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
-        <MetricCard
-          title="Total Students Tracked"
-          value={total.toLocaleString()}
-          subtitle="Math (395) & Por (649)"
-          icon={Users}
-          color="cyan"
-          badge="MongoDB Synced"
-        />
-        <MetricCard
-          title="At-Risk Academic Alert"
-          value={highRisk.toLocaleString()}
-          subtitle={`${Math.round((highRisk / total) * 100)}% of cohort flagged`}
-          icon={AlertTriangle}
-          color="rose"
-          badge="Critical Focus"
-        />
-        <MetricCard
-          title="Estimated Cohort Pass Rate"
-          value={`${passRate}%`}
-          subtitle="Threshold: G3 >= 10.0"
-          icon={Award}
-          color="emerald"
-          badge="Historical Benchmark"
-        />
-        <MetricCard
-          title="Total Predictions Logged"
-          value={stats?.totalPredictions || 0}
-          subtitle="Persistent Audit Trails"
-          icon={CheckCircle2}
-          color="purple"
-          badge="ACID Database"
-        />
-      </div>
-
-      {/* Risk Distribution Breakdown */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 p-6 rounded-2xl glass-panel space-y-6">
-          <div className="flex items-center justify-between">
-            <div>
-              <h3 className="text-base font-bold text-white">Cohort Academic Risk Stratification</h3>
-              <p className="text-xs text-slate-400">Categorized by failure history, absence rate, and historical scores</p>
-            </div>
-            <span className="text-xs font-mono text-cyan-400">N = {total}</span>
-          </div>
-
-          {/* Stratification Progress Bar */}
-          <div className="space-y-3">
-            <div className="h-4 rounded-full overflow-hidden flex bg-slate-800 p-0.5">
-              <div
-                style={{ width: `${(lowRisk / total) * 100}%` }}
-                className="bg-emerald-500 rounded-l-full h-full transition-all duration-500"
-                title={`Low Risk: ${lowRisk} (${Math.round((lowRisk / total) * 100)}%)`}
-              ></div>
-              <div
-                style={{ width: `${(modRisk / total) * 100}%` }}
-                className="bg-amber-500 h-full transition-all duration-500"
-                title={`Moderate Risk: ${modRisk} (${Math.round((modRisk / total) * 100)}%)`}
-              ></div>
-              <div
-                style={{ width: `${(highRisk / total) * 100}%` }}
-                className="bg-rose-500 rounded-r-full h-full transition-all duration-500"
-                title={`High Risk: ${highRisk} (${Math.round((highRisk / total) * 100)}%)`}
-              ></div>
-            </div>
-
-            <div className="grid grid-cols-3 gap-4 pt-2">
-              <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-400">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                  Low Risk
-                </div>
-                <div className="mt-1 text-xl font-bold text-white">{lowRisk}</div>
-                <p className="text-[11px] text-slate-400">{Math.round((lowRisk / total) * 100)}% of cohort</p>
-              </div>
-
-              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-400">
-                  <span className="w-2 h-2 rounded-full bg-amber-500"></span>
-                  Moderate Risk
-                </div>
-                <div className="mt-1 text-xl font-bold text-white">{modRisk}</div>
-                <p className="text-[11px] text-slate-400">{Math.round((modRisk / total) * 100)}% of cohort</p>
-              </div>
-
-              <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-rose-400">
-                  <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>
-                  High Risk (At-Risk)
-                </div>
-                <div className="mt-1 text-xl font-bold text-white">{highRisk}</div>
-                <p className="text-[11px] text-slate-400">{Math.round((highRisk / total) * 100)}% of cohort</p>
-              </div>
-            </div>
-          </div>
-
-          <div className="p-4 rounded-xl bg-slate-900/60 border border-white/5 flex items-start gap-3">
-            <ShieldCheck className="w-5 h-5 text-cyan-400 flex-shrink-0 mt-0.5" />
-            <div className="text-xs text-slate-300 leading-relaxed">
-              <strong className="text-white">Academic Early Warning Protocol:</strong> Students identified under the <span className="text-rose-400 font-semibold">High Risk</span> tier are flagged due to prior subject failures or excessive absenteeism. Interventions are automatically mapped to specialized peer tutors and personalized study advisories.
-            </div>
-          </div>
-        </div>
-
-        {/* Quick Cohort Summary */}
-        <div className="p-6 rounded-2xl glass-panel space-y-5">
-          <h3 className="text-base font-bold text-white">UCI Dataset Cohorts</h3>
-          <p className="text-xs text-slate-400">Independent subject distributions</p>
-
-          <div className="space-y-4">
-            <div className="p-4 rounded-xl bg-slate-900/80 border border-white/10 space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-cyan-400">Mathematics Cohort</span>
-                <span className="font-mono text-slate-400">395 Students</span>
-              </div>
-              <div className="flex items-center justify-between text-xs text-slate-400">
-                <span>Mean Final Grade (G3):</span>
-                <span className="text-white font-mono font-semibold">10.42 / 20</span>
-              </div>
-              <div className="flex items-center justify-between text-xs text-slate-400">
-                <span>Fail Rate (G3 &lt; 10):</span>
-                <span className="text-rose-400 font-mono font-semibold">32.9%</span>
-              </div>
-            </div>
-
-            <div className="p-4 rounded-xl bg-slate-900/80 border border-white/10 space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-emerald-400">Portuguese Cohort</span>
-                <span className="font-mono text-slate-400">649 Students</span>
-              </div>
-              <div className="flex items-center justify-between text-xs text-slate-400">
-                <span>Mean Final Grade (G3):</span>
-                <span className="text-white font-mono font-semibold">11.91 / 20</span>
-              </div>
-              <div className="flex items-center justify-between text-xs text-slate-400">
-                <span>Fail Rate (G3 &lt; 10):</span>
-                <span className="text-rose-400 font-mono font-semibold">15.4%</span>
-              </div>
-            </div>
-          </div>
-
-          <button
-            onClick={() => setActiveTab('analytics')}
-            className="w-full py-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] text-xs font-semibold text-cyan-400 border border-cyan-500/20 flex items-center justify-center gap-1.5 transition-all"
-          >
-            Explore Detailed Comparative EDA
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
+        {/* Right: Segmented Horizontal Completion Bars */}
+        <div className="xl:col-span-7">
+          <SegmentedHorizontalBars
+            title="Academic Outcome Completion"
+            rows={horizontalCohortRows}
+            showPercent={showPercent}
+            legendSeries={[
+              { label: 'Mathematics', color: '#8273F6' },
+              { label: 'Portuguese', color: '#5267F2' },
+              { label: 'Combined Cohorts', color: '#F5A479' }
+            ]}
+          />
         </div>
       </div>
+
+      {/* ROW 2: Thick Donut Chart (5 cols) + Framed Vertical Stacked Column Groups (7 cols) */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+        <div className="xl:col-span-5">
+          <DonutRingChart
+            title={`Cohort Breakdown (${activeCohort})`}
+            centerValue={showPercent ? `${activeStats.pass_rate}%` : activeStats.total}
+            centerSubtitle={showPercent ? 'Pass Rate' : 'Total Students'}
+            segments={donutSegments}
+            showPercent={showPercent}
+          />
+        </div>
+
+        <div className="xl:col-span-7">
+          <VerticalStackedColumnGroups
+            title="Period & Study-Commitment Grade Breakdown"
+            groups={periodCols}
+            showPercent={showPercent}
+          />
+        </div>
+      </div>
+
+      {/* ROW 3: Dual Side-by-Side Radar Benchmark Charts matching bottom-right mockup */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <RadarBenchmarkChart
+          title="Grade Trajectory Vs Cohort Benchmark"
+          studentLabel={stu.name || 'Selected Student'}
+          benchmarkLabel={`${activeCohort} Mean`}
+          axes={radarAcademicAxes}
+        />
+        <RadarBenchmarkChart
+          title="Behavioral Competency Vs Benchmark"
+          studentLabel={stu.name || 'Selected Student'}
+          benchmarkLabel={`${activeCohort} Mean`}
+          axes={radarCompetencyAxes}
+        />
+      </div>
+
+      {/* ROW 4: Study Effort Competency Analysis (Mirrors 2nd section in uploaded image) */}
+      <div className="pt-2">
+        <h3 className="text-base font-extrabold text-[#1D2433] mb-3">
+          Study Effort & Competency Breakdown
+        </h3>
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+          <div className="xl:col-span-5 sa-card p-5">
+            <div className="rounded-xl overflow-hidden border border-[#F5E1DC]">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#FCEEEB] text-[#1D2433] font-bold">
+                  <tr>
+                    <th className="py-2.5 px-3.5">Study Effort Band</th>
+                    <th className="py-2.5 px-3 text-center">Pass %</th>
+                    <th className="py-2.5 px-3.5 text-right">Students</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F1F4F9] text-[#525E75] bg-white">
+                  {studytimeRows.map((row, idx) => {
+                    const pPct = Math.round(((row.pass + row.borderline) / Math.max(1, row.total)) * 100);
+                    return (
+                      <tr key={idx} className="hover:bg-[#F7F9FC]">
+                        <td className="py-2.5 px-3.5 font-bold text-[#1D2433]">{row.label}</td>
+                        <td className="py-2.5 px-3 text-center font-bold text-[#289E68] tabular-nums">{pPct}%</td>
+                        <td className="py-2.5 px-3.5 text-right font-semibold text-[#64748B] tabular-nums">{row.total}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="xl:col-span-7">
+            <SegmentedHorizontalBars
+              title="Study Effort Pass / Fail Completion"
+              rows={studytimeRows}
+              showPercent={showPercent}
+              legendSeries={[
+                { label: 'Under 2 hrs/wk', color: '#EE786A' },
+                { label: '2–5 hrs/wk', color: '#5267F2' },
+                { label: 'Over 5 hrs/wk', color: '#49C98E' }
+              ]}
+            />
+          </div>
+        </div>
+      </div>
+
+      {loading && (
+        <div className="text-center text-xs text-[#8A94A6] py-2">
+          Syncing live cohort analytics with Python Scikit-Learn engine...
+        </div>
+      )}
     </div>
   );
 }

@@ -4,49 +4,57 @@
 
 @layer base {
   body {
-    font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
-    background-color: #0a0e17;
-    color: #f1f5f9;
+    font-family: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif;
+    background-color: #F4F6FA;
+    color: #1D2433;
   }
 }
 
-/* Glassmorphism utility classes */
-.glass-panel {
-  background: rgba(17, 24, 39, 0.75);
-  backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+.sa-card {
+  background: #FFFFFF;
+  border: 1px solid #EAEFF6;
+  border-radius: 16px;
+  box-shadow: 0 4px 20px -2px rgba(24, 39, 75, 0.045);
 }
 
-.glass-card {
-  background: rgba(22, 30, 49, 0.65);
-  backdrop-filter: blur(8px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+.sa-card-sub {
+  background: #FFFFFF;
+  border: 1px solid #EDF1F7;
+  border-radius: 12px;
 }
 
-.glow-cyan {
-  box-shadow: 0 0 25px -5px rgba(6, 182, 212, 0.35);
+/* Signature Diagonal Two-Tone Pastel KPI Cards matching reference mockup */
+.pastel-kpi-lavender {
+  background: linear-gradient(112deg, #F3F1FE 58%, #E6E2FC 58.3%);
+  border: 1px solid #E8E4FC;
 }
 
-.glow-emerald {
-  box-shadow: 0 0 25px -5px rgba(16, 185, 129, 0.35);
+.pastel-kpi-mint {
+  background: linear-gradient(112deg, #EAF8F1 58%, #D3F1E2 58.3%);
+  border: 1px solid #D9F2E5;
 }
 
-.glow-rose {
-  box-shadow: 0 0 25px -5px rgba(244, 63, 94, 0.35);
+.pastel-kpi-coral {
+  background: linear-gradient(112deg, #FDF0EC 58%, #F9DFD8 58.3%);
+  border: 1px solid #FAE4DE;
 }
 
-/* Custom sleek scrollbar */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Clean subtle scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #0a0e17;
+  background: #F4F6FA;
 }
 ::-webkit-scrollbar-thumb {
-  background: #273549;
+  background: #CBD5E1;
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #374151;
+  background: #94A3B8;
 }

@@ -220,14 +220,117 @@ async def upload_dataset(file: UploadFile = File(...)):
     }
 
 
+@app.get("/api/analytics/dashboard_summary")
+async def get_dashboard_summary():
+    """Returns real cohort aggregations for dashboard charts, stacked tracks, and radar benchmarks."""
+    mat_df, _ = load_dataset("Mathematics")
+    por_df, _ = load_dataset("Portuguese")
+    active_df = get_current_df()
+
+    def build_tier_counts(frame: pd.DataFrame):
+        low = int((frame["G3"] >= 12).sum())
+        mod = int(((frame["G3"] >= 10) & (frame["G3"] < 12)).sum())
+        high = int((frame["G3"] < 10).sum())
+        total = max(1, len(frame))
+        return {
+            "total": len(frame),
+            "low_risk": low,
+            "moderate_risk": mod,
+            "high_risk": high,
+            "mean_g3": round(float(frame["G3"].mean()), 2),
+            "pass_rate": round(((low + mod) / total) * 100, 1),
+            "fail_rate": round((high / total) * 100, 1),
+        }
+
+    def studytime_breakdown(frame: pd.DataFrame):
+        # Study time levels 1..4 -> map into 3 difficulty/effort bands (<2h, 2-5h, >5h)
+        bands = []
+        for label, mask in [
+            ("Study <2h (Lvl 1)", frame["studytime"] == 1),
+            ("Study 2-5h (Lvl 2)", frame["studytime"] == 2),
+            ("Study >5h (Lvl 3-4)", frame["studytime"] >= 3),
+        ]:
+            sub = frame[mask]
+            bands.append({
+                "label": label,
+                "total": len(sub),
+                "pass_strong": int((sub["G3"] >= 12).sum()),
+                "borderline": int(((sub["G3"] >= 10) & (sub["G3"] < 12)).sum()),
+                "at_risk": int((sub["G3"] < 10).sum()),
+            })
+        return bands
+
+    def period_difficulty_columns(frame: pd.DataFrame):
+        # For each assessment stage (G1, G2, G3), count tiers across Pass Strong (>=14), Moderate (10-13), At-Risk (<10)
+        stages = []
+        for col, title in [("G1", "Period 1 (G1)"), ("G2", "Period 2 (G2)"), ("G3", "Final Grade (G3)")]:
+            cols = []
+            # Split by study commitment groups: Low (1), Regular (2), High (3-4)
+            for s_label, mask in [("Low", frame["studytime"] == 1), ("Med", frame["studytime"] == 2), ("High", frame["studytime"] >= 3)]:
+                sub = frame[mask]
+                cols.append({
+                    "group": s_label,
+                    "total": len(sub),
+                    "low_risk": int((sub[col] >= 12).sum()),
+                    "moderate_risk": int(((sub[col] >= 10) & (sub[col] < 12)).sum()),
+                    "high_risk": int((sub[col] < 10).sum()),
+                })
+            stages.append({"stage": title, "columns": cols})
+        return stages
+
+    # Benchmark normalized 0-100 scores for Radar Charts
+    def safe_norm(series, max_val, invert=False):
+        val = float(series.mean()) / max_val * 100.0
+        val = max(0.0, min(100.0, val))
+        return round(100.0 - val if invert else val, 1)
+
+    benchmark_5axis = {
+        "G1 Midterm": safe_norm(active_df["G1"], 20.0),
+        "G2 Midterm": safe_norm(active_df["G2"], 20.0),
+        "Final G3": safe_norm(active_df["G3"], 20.0),
+        "Study Focus": safe_norm(active_df["studytime"], 4.0),
+        "Attendance": safe_norm(active_df["absences"], 30.0, invert=True),
+    }
+
+    benchmark_8axis = {
+        "Study Time": safe_norm(active_df["studytime"], 4.0),
+        "Pass History": safe_norm(active_df["failures"], 3.0, invert=True),
+        "Attendance": safe_norm(active_df["absences"], 30.0, invert=True),
+        "Mother Ed": safe_norm(active_df["Medu"], 4.0),
+        "Father Ed": safe_norm(active_df["Fedu"], 4.0),
+        "Family Rel": safe_norm(active_df["famrel"], 5.0),
+        "Health": safe_norm(active_df["health"], 5.0),
+        "Low Alcohol": safe_norm(active_df["Walc"], 5.0, invert=True),
+    }
+
+    return {
+        "active_cohort": STATE["active_dataset_name"],
+        "cohorts": {
+            "Mathematics": build_tier_counts(mat_df),
+            "Portuguese": build_tier_counts(por_df),
+            "Combined": build_tier_counts(pd.concat([mat_df, por_df], ignore_index=True)),
+        },
+        "cohort_completion_bars": [
+            {"label": "Mathematics", "color": "#8273F6", **build_tier_counts(mat_df)},
+            {"label": "Portuguese", "color": "#5B6EF5", **build_tier_counts(por_df)},
+            {"label": "Combined", "color": "#F5A479", **build_tier_counts(pd.concat([mat_df, por_df], ignore_index=True))},
+        ],
+        "studytime_bars": studytime_breakdown(active_df),
+        "period_difficulty_columns": period_difficulty_columns(active_df),
+        "benchmark_5axis": benchmark_5axis,
+        "benchmark_8axis": benchmark_8axis,
+    }
+
+
 @app.get("/api/dataset/details")
 async def get_dataset_details():
     df = get_current_df()
     meta = get_dataset_metadata(df)
     sample_df = df.head(15).to_dict(orient="records")
     columns_table = meta["column_details_df"].to_dict(orient="records")
+    clean_meta = {k: v for k, v in meta.items() if k != "column_details_df"}
     return {
-        "metadata": meta,
+        "metadata": clean_meta,
         "sample_records": sample_df,
         "columns_table": columns_table
     }
@@ -291,8 +394,17 @@ async def get_eda_overview():
     stats_df = compute_statistical_summary(df)
     corr_df = compute_correlations_with_target(df, "G3")
     observations = generate_automated_observations(df)
-    
+
+    # Lightweight JSON series for crisp native React charts
+    grade_counts = df["G3"].value_counts().reindex(range(0, 21), fill_value=0).to_dict()
+    grade_hist = [{"grade": int(g), "count": int(c), "status": "Pass" if g >= 10 else "Fail"} for g, c in grade_counts.items()]
+
+    # Key subset correlation matrix for heatmap
+    heatmap_cols = [c for c in ["G3", "G2", "G1", "failures", "absences", "studytime", "Medu", "Fedu", "goout", "Walc", "health", "age"] if c in df.columns]
+    corr_mat = df[heatmap_cols].corr().round(2).to_dict()
+
     return {
+        "active_dataset": STATE["active_dataset_name"],
         "fig_grade_distribution": fig_to_dict(fig_dist),
         "fig_studytime": fig_to_dict(fig_study),
         "fig_absences": fig_to_dict(fig_abs),
@@ -301,6 +413,9 @@ async def get_eda_overview():
         "fig_correlation_heatmap": fig_to_dict(fig_corr),
         "stats_summary": stats_df.to_dict(orient="records"),
         "target_correlations": corr_df.to_dict(orient="records"),
+        "grade_hist": grade_hist,
+        "heatmap_cols": heatmap_cols,
+        "corr_matrix": corr_mat,
         "automated_observations": observations
     }
 
@@ -316,11 +431,13 @@ async def run_simple_regression(payload: Dict[str, Any]):
     
     res = train_simple_linear_regression(df, feature=feature, test_size=test_size)
     fig_pred = plot_actual_vs_predicted(res["y_test"], res["y_pred_test"], title=f"OLS Regression: Actual vs Predicted ({feature} → G3)")
+    scatter_pts = [{"actual": round(float(a), 2), "predicted": round(float(p), 2), "residual": round(float(a - p), 2)} for a, p in zip(res["y_test"], res["y_pred_test"])]
     
     return {
         "status": "success",
         "feature": feature,
         "metrics": res["metrics"],
+        "scatter_points": scatter_pts,
         "fig_actual_vs_predicted": fig_to_dict(fig_pred)
     }
 
@@ -338,12 +455,14 @@ async def run_multiple_regression(payload: Dict[str, Any]):
     fig_pred = plot_actual_vs_predicted(res["y_test"], res["y_pred_test"], title="Multiple Linear Regression: Actual vs Predicted (G3)")
     fig_res = plot_residuals(res["y_pred_test"], res["residuals"])
     fig_coef = plot_feature_coefficients(res["coefficients_df"], top_n=15)
+    scatter_pts = [{"actual": round(float(a), 2), "predicted": round(float(p), 2), "residual": round(float(a - p), 2)} for a, p in zip(res["y_test"], res["y_pred_test"])]
     
     return {
         "status": "success",
         "mode": mode,
         "metrics": res["metrics"],
         "coefficients": res["coefficients_df"].to_dict(orient="records"),
+        "scatter_points": scatter_pts,
         "fig_actual_vs_predicted": fig_to_dict(fig_pred),
         "fig_residuals": fig_to_dict(fig_res),
         "fig_coefficients": fig_to_dict(fig_coef)
@@ -383,14 +502,25 @@ async def run_classification(payload: Dict[str, Any]):
         "Decision Tree": (all_res["decision_tree"]["fpr"], all_res["decision_tree"]["tpr"], all_res["decision_tree"]["roc_auc"]),
         "SVM (RBF)": (all_res["svm"]["fpr"], all_res["svm"]["tpr"], all_res["svm"]["roc_auc"]),
     }
+    roc_series = {}
+    for k, (fpr_arr, tpr_arr, auc_val) in roc_dict.items():
+        roc_series[k] = {
+            "auc": round(float(auc_val), 3),
+            "points": [{"fpr": round(float(f), 3), "tpr": round(float(t), 3)} for f, t in zip(fpr_arr, tpr_arr)]
+        }
+
     fig_roc = plot_roc_curves(roc_dict)
     leaderboard_df = build_model_comparison_table(all_res)
+    cm_matrix = res["confusion_matrix"].tolist() if hasattr(res["confusion_matrix"], "tolist") else res["confusion_matrix"]
     
     return {
         "status": "success",
         "algorithm": algo,
+        "mode": mode,
         "metrics": res["metrics"],
+        "confusion_matrix": cm_matrix,
         "classification_report": res["classification_report"],
+        "roc_series": roc_series,
         "fig_confusion_matrix": fig_to_dict(fig_cm),
         "fig_roc_curves": fig_to_dict(fig_roc),
         "confusion_interpretation": cm_interp,
@@ -454,12 +584,29 @@ async def run_clustering_api(payload: Dict[str, Any]):
         
     dendro_bytes = generate_dendrogram_figure(df, sample_size=40)
     dendro_b64 = base64.b64encode(dendro_bytes).decode("utf-8")
-    
+
+    k_diagnostics = [
+        {"k": k, "inertia": round(iner, 1), "silhouette": sil}
+        for k, iner, sil in zip(k_diag["k_range"], k_diag["inertias"], k_diag["silhouette_scores"])
+    ]
+    pca_points = [
+        {
+            "pca1": round(float(row["PCA1"]), 3),
+            "pca2": round(float(row["PCA2"]), 3),
+            "cluster": int(row["Cluster"]),
+            "label": str(row.get("Cluster_Name", f"Cluster {row['Cluster']}")),
+            "g3": float(row.get("G3", 0)),
+        }
+        for _, row in c_df.head(400).iterrows()
+    ]
+
     return {
         "status": "success",
         "method": method,
         "n_clusters": n_clusters,
         "best_k_silhouette": k_diag["best_k_silhouette"],
+        "k_diagnostics": k_diagnostics,
+        "pca_points": pca_points,
         "profiles": prof_df.to_dict(orient="records"),
         "fig_elbow": fig_to_dict(fig_elbow),
         "fig_pca": fig_to_dict(fig_pca),
@@ -528,6 +675,7 @@ async def run_student_prediction(payload: Dict[str, Any]):
     STATE["last_prediction"] = pred
     
     fig_contrib = plot_feature_contributions(pred["explanation"]["contributions_df"], top_n=10)
+    contrib_records = pred["explanation"]["contributions_df"].head(12).to_dict(orient="records")
     
     # Persist prediction
     rec_id = save_prediction(
@@ -550,9 +698,11 @@ async def run_student_prediction(payload: Dict[str, Any]):
         "fail_probability": pred["fail_probability"],
         "pass_probability": pred["pass_probability"],
         "risk_category": pred["risk_category"],
+        "model_used": pred["model_used"],
         "narrative": pred["explanation"]["narrative"],
         "limitations": pred["explanation"]["limitations"],
         "recommendations": pred["recommendations"],
+        "contributions": contrib_records,
         "fig_contributions": fig_to_dict(fig_contrib)
     }
 

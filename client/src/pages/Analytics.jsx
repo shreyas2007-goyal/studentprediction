@@ -1,195 +1,254 @@
 import React, { useState, useEffect } from 'react';
-import {
-  LineChart,
-  BarChart3,
-  TrendingUp,
-  BookOpen,
-  Sparkles,
-  Info
-} from 'lucide-react';
+import { LineChart, TrendingUp, Sparkles, Grid } from 'lucide-react';
 import { getMLEda, getMLDatasets } from '../services/api';
 
 export default function Analytics({ activeCohort }) {
   const [edaData, setEdaData] = useState(null);
-  const [datasetData, setDatasetData] = useState(null);
+  const [datasetsInfo, setDatasetsInfo] = useState(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let active = true;
     async function load() {
-      setLoading(false);
+      setLoading(true);
       try {
         const [edaRes, dataRes] = await Promise.all([
           getMLEda().catch(() => null),
           getMLDatasets().catch(() => null)
         ]);
-        if (edaRes?.success) setEdaData(edaRes.data);
-        if (dataRes?.success) setDatasetData(dataRes.data);
+        if (active && edaRes?.success) setEdaData(edaRes.data);
+        if (active && dataRes?.success) setDatasetsInfo(dataRes.data);
       } catch (e) {
         console.error(e);
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     }
     load();
+    return () => { active = false; };
   }, [activeCohort]);
 
-  // Default correlations if EDA endpoint is syncing
-  const correlations = edaData?.correlations_with_g3 || [
-    { feature: 'G2 (Midterm 2)', corr: 0.905 },
-    { feature: 'G1 (Midterm 1)', corr: 0.801 },
-    { feature: 'Medu (Mother Ed)', corr: 0.217 },
-    { feature: 'Fedu (Father Ed)', corr: 0.152 },
-    { feature: 'studytime', corr: 0.098 },
-    { feature: 'age', corr: -0.161 },
-    { feature: 'Walc (Weekend Alc)', corr: -0.052 },
-    { feature: 'goout', corr: -0.133 },
-    { feature: 'failures (Past)', corr: -0.360 }
+  const targetCorrs = edaData?.target_correlations || [
+    { Feature: 'G2', 'Pearson r': 0.9049, Significance: 'p < 0.001 (Highly Sig.)' },
+    { Feature: 'G1', 'Pearson r': 0.8015, Significance: 'p < 0.001 (Highly Sig.)' },
+    { Feature: 'Medu', 'Pearson r': 0.2171, Significance: 'p < 0.001 (Highly Sig.)' },
+    { Feature: 'Fedu', 'Pearson r': 0.1525, Significance: 'p < 0.05 (Sig.)' },
+    { Feature: 'studytime', 'Pearson r': 0.0978, Significance: 'Not Significant' },
+    { Feature: 'goout', 'Pearson r': -0.1328, Significance: 'p < 0.05 (Sig.)' },
+    { Feature: 'age', 'Pearson r': -0.1616, Significance: 'p < 0.05 (Sig.)' },
+    { Feature: 'failures', 'Pearson r': -0.3604, Significance: 'p < 0.001 (Highly Sig.)' }
   ];
 
+  const gradeHist = edaData?.grade_hist || [];
+  const maxHistCount = Math.max(1, ...gradeHist.map(h => h.count || 0));
+
+  const heatmapCols = edaData?.heatmap_cols || ['G3', 'G2', 'G1', 'failures', 'absences', 'studytime', 'Medu'];
+  const corrMatrix = edaData?.corr_matrix || {};
+  const observations = edaData?.automated_observations || [];
+  const compTable = datasetsInfo?.comparison_table || [];
+
+  const getHeatmapColor = (val) => {
+    if (val === undefined || isNaN(val)) return '#F7F9FC';
+    if (val >= 0.6) return '#5267F2';
+    if (val >= 0.25) return '#A3B0FB';
+    if (val > 0) return '#E8ECFE';
+    if (val <= -0.3) return '#EE786A';
+    if (val < 0) return '#FCEFEB';
+    return '#F7F9FC';
+  };
+
   return (
-    <div className="p-8 max-w-7xl mx-auto space-y-8">
+    <div className="space-y-5">
       {/* Header */}
-      <div>
-        <h2 className="text-2xl font-extrabold text-white tracking-tight flex items-center gap-2">
-          <LineChart className="w-6 h-6 text-cyan-400" />
-          Exploratory Data Analysis & Comparative Cohorts
-        </h2>
-        <p className="text-xs text-slate-400 mt-1">
-          Active Cohort: <strong className="text-cyan-400">{activeCohort}</strong> • UCI Machine Learning Student Performance Repository
-        </p>
-      </div>
-
-      {/* Cohort Comparison Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        <div className="p-6 rounded-3xl glass-panel space-y-4 border border-cyan-500/20">
-          <div className="flex items-center justify-between">
-            <h3 className="text-base font-bold text-white flex items-center gap-2">
-              <BookOpen className="w-4 h-4 text-cyan-400" />
-              Mathematics Course (student-mat.csv)
-            </h3>
-            <span className="text-xs font-mono px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-300">N = 395</span>
-          </div>
-          <div className="grid grid-cols-3 gap-3 text-center">
-            <div className="p-3 rounded-xl bg-slate-900/60 border border-white/5">
-              <p className="text-[10px] text-slate-400 uppercase font-semibold">Mean Final (G3)</p>
-              <p className="text-lg font-bold text-white mt-1">10.42</p>
-            </div>
-            <div className="p-3 rounded-xl bg-slate-900/60 border border-white/5">
-              <p className="text-[10px] text-slate-400 uppercase font-semibold">Std Deviation</p>
-              <p className="text-lg font-bold text-cyan-400 mt-1">4.58</p>
-            </div>
-            <div className="p-3 rounded-xl bg-slate-900/60 border border-white/5">
-              <p className="text-[10px] text-slate-400 uppercase font-semibold">Failure Rate</p>
-              <p className="text-lg font-bold text-rose-400 mt-1">32.9%</p>
-            </div>
-          </div>
-          <p className="text-xs text-slate-400 leading-relaxed">
-            Mathematics displays higher variance with a distinct bimodal zero-inflation cluster ($G3=0$ from non-attendance or dropouts).
+      <div className="sa-card p-5 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-base font-extrabold text-[#1D2433] flex items-center gap-2">
+            <LineChart className="w-5 h-5 text-[#5267F2]" />
+            Module 3: Exploratory Data Analysis & Cohort Comparison
+          </h2>
+          <p className="text-xs text-[#8A94A6] mt-0.5">
+            Live statistical distribution, correlation structure & empirical observations for <strong className="text-[#5267F2]">{activeCohort}</strong>
           </p>
         </div>
-
-        <div className="p-6 rounded-3xl glass-panel space-y-4 border border-emerald-500/20">
-          <div className="flex items-center justify-between">
-            <h3 className="text-base font-bold text-white flex items-center gap-2">
-              <BookOpen className="w-4 h-4 text-emerald-400" />
-              Portuguese Language (student-por.csv)
-            </h3>
-            <span className="text-xs font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300">N = 649</span>
-          </div>
-          <div className="grid grid-cols-3 gap-3 text-center">
-            <div className="p-3 rounded-xl bg-slate-900/60 border border-white/5">
-              <p className="text-[10px] text-slate-400 uppercase font-semibold">Mean Final (G3)</p>
-              <p className="text-lg font-bold text-white mt-1">11.91</p>
-            </div>
-            <div className="p-3 rounded-xl bg-slate-900/60 border border-white/5">
-              <p className="text-[10px] text-slate-400 uppercase font-semibold">Std Deviation</p>
-              <p className="text-lg font-bold text-emerald-400 mt-1">3.23</p>
-            </div>
-            <div className="p-3 rounded-xl bg-slate-900/60 border border-white/5">
-              <p className="text-[10px] text-slate-400 uppercase font-semibold">Failure Rate</p>
-              <p className="text-lg font-bold text-rose-400 mt-1">15.4%</p>
-            </div>
-          </div>
-          <p className="text-xs text-slate-400 leading-relaxed">
-            Portuguese exhibits higher baseline pass rates and tighter clustering around the mean, demonstrating why cohorts must not be naively merged.
-          </p>
-        </div>
+        {loading && <span className="text-xs font-semibold text-[#5267F2]">Updating charts...</span>}
       </div>
 
-      {/* Feature Correlation Analysis */}
-      <div className="p-6 rounded-3xl glass-panel space-y-6">
-        <div className="flex items-center justify-between">
-          <div>
-            <h3 className="text-base font-bold text-white flex items-center gap-2">
-              <TrendingUp className="w-4 h-4 text-cyan-400" />
-              Pearson Correlation against Final Examination Grade (G3)
-            </h3>
-            <p className="text-xs text-slate-400">Positive values correlate with higher grades; negative values indicate failure risk factors.</p>
+      {/* Top Row: Final Grade Histogram (G3 = 0..20) + Pearson Target Correlations */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+        {/* Grade Distribution Bars (0..20) */}
+        <div className="xl:col-span-7 sa-card p-5 flex flex-col justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div>
+              <h3 className="text-sm font-bold text-[#1D2433]">Final Examination Grade Distribution (G3)</h3>
+              <p className="text-[11px] text-[#8A94A6]">Pass cutoff: G3 ≥ 10 (Mint Green) vs Fail: G3 &lt; 10 (Coral Red)</p>
+            </div>
+            <div className="flex items-center gap-3 text-[11px] font-medium text-[#525E75]">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-[#49C98E]"></span>Pass (≥10)
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-[#EE786A]"></span>Fail (&lt;10)
+              </span>
+            </div>
           </div>
-        </div>
 
-        <div className="space-y-3">
-          {correlations.map((c, i) => {
-            const isPos = c.corr >= 0;
-            const pct = Math.abs(c.corr) * 100;
-            return (
-              <div key={i} className="space-y-1">
-                <div className="flex justify-between text-xs">
-                  <span className="font-medium text-slate-200">{c.feature}</span>
-                  <span className={`font-mono font-bold ${isPos ? 'text-emerald-400' : 'text-rose-400'}`}>
-                    {c.corr > 0 ? `+${c.corr.toFixed(3)}` : c.corr.toFixed(3)}
-                  </span>
-                </div>
-                <div className="h-2 rounded-full bg-slate-800 overflow-hidden flex">
-                  {isPos ? (
+          <div className="h-48 flex items-end gap-1.5 pt-4 pb-1 px-1">
+            {gradeHist.length > 0 ? (
+              gradeHist.map((b) => {
+                const hPct = Math.max(4, Math.round((b.count / maxHistCount) * 100));
+                const isPass = b.grade >= 10;
+                return (
+                  <div key={b.grade} className="flex-1 flex flex-col items-center h-full justify-end group">
+                    <span className="text-[9px] font-bold text-[#64748B] opacity-0 group-hover:opacity-100 transition-opacity mb-1 tabular-nums">
+                      {b.count}
+                    </span>
                     <div
-                      style={{ width: `${Math.min(100, pct)}%` }}
-                      className="bg-emerald-500 rounded-full h-full transition-all"
+                      style={{ height: `${b.count === 0 ? 3 : hPct}%` }}
+                      className={`w-full rounded-t-md transition-all ${
+                        b.count === 0
+                          ? 'bg-[#EFF2F8]'
+                          : isPass
+                          ? 'bg-[#49C98E] group-hover:bg-[#38B87D]'
+                          : 'bg-[#EE786A] group-hover:bg-[#DE6456]'
+                      }`}
+                      title={`Grade ${b.grade}/20: ${b.count} students`}
                     ></div>
-                  ) : (
-                    <div
-                      style={{ width: `${Math.min(100, pct)}%` }}
-                      className="bg-rose-500 rounded-full h-full transition-all"
-                    ></div>
-                  )}
-                </div>
+                    <span className="text-[10px] font-semibold text-[#8A94A6] mt-1.5 tabular-nums">{b.grade}</span>
+                  </div>
+                );
+              })
+            ) : (
+              <div className="w-full h-full flex items-center justify-center text-xs text-[#8A94A6]">
+                Fetching histogram bins...
               </div>
-            );
-          })}
+            )}
+          </div>
+        </div>
+
+        {/* Pearson Correlation Bars */}
+        <div className="xl:col-span-5 sa-card p-5 space-y-3">
+          <h3 className="text-sm font-bold text-[#1D2433] flex items-center gap-2">
+            <TrendingUp className="w-4 h-4 text-[#8574F7]" />
+            Pearson Correlation With Final Grade (G3)
+          </h3>
+
+          <div className="space-y-2.5 max-h-[245px] overflow-y-auto pr-1">
+            {targetCorrs.map((c, idx) => {
+              const rVal = Number(c['Pearson r'] ?? c.corr ?? 0);
+              const isPos = rVal >= 0;
+              return (
+                <div key={idx} className="space-y-1 text-xs">
+                  <div className="flex justify-between">
+                    <span className="font-bold text-[#1D2433]">{c.Feature || c.feature}</span>
+                    <span className={`font-bold tabular-nums ${isPos ? 'text-[#289E68]' : 'text-[#D95344]'}`}>
+                      {rVal > 0 ? `+${rVal.toFixed(3)}` : rVal.toFixed(3)}
+                    </span>
+                  </div>
+                  <div className="h-2 rounded-full bg-[#EFF2F8] overflow-hidden">
+                    <div
+                      style={{ width: `${Math.min(100, Math.abs(rVal) * 100)}%` }}
+                      className={`h-full rounded-full ${isPos ? 'bg-[#49C98E]' : 'bg-[#EE786A]'}`}
+                    ></div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       </div>
 
-      {/* Dynamic Empirical Observations */}
-      <div className="p-6 rounded-3xl glass-panel space-y-4 border border-cyan-500/20">
-        <h3 className="text-base font-bold text-white flex items-center gap-2">
-          <Sparkles className="w-4 h-4 text-cyan-400" />
-          Empirical Academic Insights (Non-Causal Observations)
+      {/* Middle Row: Correlation Matrix Heatmap + Math vs Portuguese Table */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+        {/* Matrix Heatmap */}
+        <div className="xl:col-span-6 sa-card p-5 space-y-3">
+          <h3 className="text-sm font-bold text-[#1D2433] flex items-center gap-2">
+            <Grid className="w-4 h-4 text-[#5267F2]" />
+            Numerical Feature Correlation Matrix
+          </h3>
+          <div className="overflow-x-auto">
+            <table className="w-full text-center text-[10px] border-separate border-spacing-1">
+              <thead>
+                <tr>
+                  <th className="text-left text-[#8A94A6] font-semibold"></th>
+                  {heatmapCols.slice(0, 8).map(c => (
+                    <th key={c} className="font-bold text-[#525E75] pb-1">{c}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {heatmapCols.slice(0, 8).map(rowCol => (
+                  <tr key={rowCol}>
+                    <td className="text-left font-bold text-[#525E75] pr-2">{rowCol}</td>
+                    {heatmapCols.slice(0, 8).map(colKey => {
+                      const val = corrMatrix?.[rowCol]?.[colKey];
+                      const bg = getHeatmapColor(val);
+                      const isDarkText = Math.abs(val || 0) < 0.55;
+                      return (
+                        <td
+                          key={colKey}
+                          style={{ backgroundColor: bg }}
+                          className={`py-2 px-1 rounded-md font-bold tabular-nums ${isDarkText ? 'text-[#1D2433]' : 'text-white'}`}
+                          title={`${rowCol} vs ${colKey}: r = ${val}`}
+                        >
+                          {val !== undefined ? val.toFixed(2) : '--'}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* UCI Math vs Portuguese Comparison Table */}
+        <div className="xl:col-span-6 sa-card p-5 space-y-3">
+          <h3 className="text-sm font-bold text-[#1D2433]">
+            Mathematics Vs Portuguese Dataset Comparison
+          </h3>
+          <div className="rounded-xl overflow-hidden border border-[#F5E1DC]">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#FCEEEB] text-[#1D2433] font-bold">
+                <tr>
+                  <th className="py-2.5 px-3">Metric</th>
+                  <th className="py-2.5 px-3 text-center">Mathematics</th>
+                  <th className="py-2.5 px-3 text-right">Portuguese</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F1F4F9] text-[#525E75]">
+                {(compTable.length > 0 ? compTable : [
+                  { Metric: 'Total Records', Mathematics: '395', Portuguese: '649' },
+                  { Metric: 'Average Final Grade (G3)', Mathematics: '10.42', Portuguese: '11.91' },
+                  { Metric: 'Pass Rate (G3 >= 10)', Mathematics: '67.1%', Portuguese: '84.6%' },
+                  { Metric: 'Fail Rate (G3 < 10)', Mathematics: '32.9%', Portuguese: '15.4%' }
+                ]).slice(0, 7).map((row, idx) => (
+                  <tr key={idx} className="hover:bg-[#F7F9FC]">
+                    <td className="py-2 px-3 font-semibold text-[#1D2433]">{row.Metric}</td>
+                    <td className="py-2 px-3 text-center font-bold tabular-nums">{row['Mathematics (student-mat)'] ?? row.Mathematics}</td>
+                    <td className="py-2 px-3 text-right font-bold tabular-nums">{row['Portuguese (student-por)'] ?? row.Portuguese}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      {/* Empirical Observations */}
+      <div className="sa-card p-5 space-y-3">
+        <h3 className="text-sm font-bold text-[#1D2433] flex items-center gap-2">
+          <Sparkles className="w-4 h-4 text-[#8574F7]" />
+          Automated Empirical Insights (Correlation Only — Non-Causal)
         </h3>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-          <div className="p-4 rounded-xl bg-slate-900/60 border border-white/5 space-y-1.5">
-            <strong className="text-cyan-300 font-semibold block">1. Prior Failures are the Strongest Early Risk Indicator:</strong>
-            <p className="text-slate-300 leading-relaxed">
-              Students with $\ge 1$ historical failures exhibit a failure probability exceeding 70%, underscoring the necessity of early intervention prior to midterm exams.
-            </p>
-          </div>
-          <div className="p-4 rounded-xl bg-slate-900/60 border border-white/5 space-y-1.5">
-            <strong className="text-cyan-300 font-semibold block">2. Midterm Autocorrelation vs. Early Warning:</strong>
-            <p className="text-slate-300 leading-relaxed">
-              Period 2 grade ($G2$) correlates at $r \approx 0.90$ with final grade ($G3$). Models using $G2$ achieve high accuracy but arrive late; early-warning mode excludes $G1/G2$ intentionally.
-            </p>
-          </div>
-          <div className="p-4 rounded-xl bg-slate-900/60 border border-white/5 space-y-1.5">
-            <strong className="text-cyan-300 font-semibold block">3. Maternal Education Influence:</strong>
-            <p className="text-slate-300 leading-relaxed">
-              Higher maternal education ($Medu=4$) shows positive correlation ($r \approx +0.22$), reflecting socioeconomic academic support availability.
-            </p>
-          </div>
-          <div className="p-4 rounded-xl bg-slate-900/60 border border-white/5 space-y-1.5">
-            <strong className="text-cyan-300 font-semibold block">4. Study Time Protective Effect:</strong>
-            <p className="text-slate-300 leading-relaxed">
-              Students dedicating over 5 hours weekly study time achieve an 84% pass rate compared to 58% for students studying under 2 hours.
-            </p>
-          </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+          {(observations.length > 0 ? observations : [
+            'Grade distribution highlights strong dependence on prior course failures and midterm scores.',
+            'Correlations do not establish causation; interventions should pair quantitative risk flags with advisor dialogue.'
+          ]).map((obs, idx) => (
+            <div key={idx} className="p-3.5 rounded-xl bg-[#F7F9FC] border border-[#EDF1F7] text-[#525E75] leading-relaxed">
+              {obs.replace(/\*\*/g, '')}
+            </div>
+          ))}
         </div>
       </div>
     </div>
