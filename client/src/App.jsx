@@ -2,47 +2,55 @@ import React, { useState, useEffect } from 'react';
 import LeftProfileColumn from './components/LeftProfileColumn';
 import TopBar from './components/TopBar';
 import Dashboard from './pages/Dashboard';
-import Predictor from './pages/Predictor';
-import Students from './pages/Students';
+import DatasetManager from './pages/DatasetManager';
 import DataCleaning from './pages/DataCleaning';
 import Analytics from './pages/Analytics';
 import ModelLab from './pages/ModelLab';
+import Predictor from './pages/Predictor';
+import Students from './pages/Students';
 import History from './pages/History';
-import About from './pages/About';
-import { getStats, getStudents, switchCohort } from './services/api';
+import {
+  getStats,
+  getMLState,
+  getDatasetsCatalog,
+  getDatasetRecords,
+  switchCohort
+} from './services/api';
 
 const PAGE_TITLES = {
-  dashboard: 'Student Performance Analytics',
-  predictor: 'Early Warning Risk Predictor',
-  students: 'Student Cohort Directory',
-  cleaning: 'Data Cleaning & Preprocessing',
+  dashboard: 'Performance & Dataset Overview',
+  datasets: 'Database Manager & Multi-Format Upload',
+  cleaning: 'Data Cleaning & Preprocessing Pipeline',
   analytics: 'Exploratory Data Analysis',
-  modellab: 'ML Algorithm & Fairness Lab',
-  history: 'Prediction Audit Log',
-  about: 'Academic Theory & Viva FAQ'
+  modellab: 'ML Training & Validation Lab',
+  predictor: 'Outcome & Risk Predictor',
+  students: 'Active Dataset Records',
+  history: 'Prediction Audit Log'
 };
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
-  const [activeCohort, setActiveCohort] = useState('Mathematics');
   const [stats, setStats] = useState(null);
-  const [studentsList, setStudentsList] = useState([]);
-  const [selectedStudent, setSelectedStudent] = useState(null);
+  const [mlState, setMlState] = useState(null);
+  const [datasetsCatalog, setDatasetsCatalog] = useState([]);
+  const [recordsList, setRecordsList] = useState([]);
+  const [selectedRecord, setSelectedRecord] = useState(null);
 
-  const loadGlobalData = async () => {
+  const loadWorkspaceData = async () => {
     try {
-      const [statsRes, studentsRes] = await Promise.all([
+      const [statsRes, mlRes, catRes, recRes] = await Promise.all([
         getStats().catch(() => null),
-        getStudents({ page: 1, limit: 40, cohort: activeCohort }).catch(() => null)
+        getMLState().catch(() => null),
+        getDatasetsCatalog().catch(() => null),
+        getDatasetRecords({ page: 1, limit: 40 }).catch(() => null)
       ]);
-      if (statsRes?.success) {
-        setStats(statsRes.data);
-      }
-      if (studentsRes?.success && studentsRes.data.length > 0) {
-        setStudentsList(studentsRes.data);
-        setSelectedStudent(prev =>
-          prev && prev.cohort === activeCohort ? prev : studentsRes.data[0]
-        );
+      if (statsRes?.success) setStats(statsRes.data);
+      if (mlRes?.success) setMlState(mlRes.data);
+      if (catRes?.success && catRes.data) setDatasetsCatalog(catRes.data.datasets || []);
+      if (recRes?.success && recRes.data) {
+        const recs = recRes.data.records || [];
+        setRecordsList(recs);
+        setSelectedRecord(recs[0] || null);
       }
     } catch (e) {
       console.error(e);
@@ -50,81 +58,91 @@ export default function App() {
   };
 
   useEffect(() => {
-    loadGlobalData();
-  }, [activeCohort]);
+    loadWorkspaceData();
+  }, []);
 
-  const handleCohortSwitch = async (cohort) => {
-    setActiveCohort(cohort);
+  const handleDatasetSwitch = async (datasetId) => {
     try {
-      await switchCohort(cohort);
-      loadGlobalData();
+      await switchCohort(datasetId);
+      await loadWorkspaceData();
     } catch (e) {
       console.error(e);
     }
   };
 
-  const passRate = stats?.pythonState?.pass_pct ?? (activeCohort === 'Portuguese' ? 84.6 : 67.1);
+  const passRate = mlState?.pass_pct ?? 67.1;
 
   return (
     <div className="min-h-screen bg-[#F4F6FA] text-[#1D2433]">
       <div className="max-w-[1440px] mx-auto p-4 lg:p-6 flex flex-col lg:flex-row gap-5 items-start">
-        {/* Left Fixed Profile & KPI Column matching design mockup */}
         <LeftProfileColumn
           activeTab={activeTab}
           setActiveTab={setActiveTab}
           stats={stats}
-          studentsList={studentsList}
-          selectedStudent={selectedStudent}
-          onSelectStudent={setSelectedStudent}
+          mlState={mlState}
+          recordsList={recordsList}
+          selectedRecord={selectedRecord}
+          onSelectRecord={setSelectedRecord}
         />
 
-        {/* Right Main Workspace */}
         <div className="flex-1 min-w-0 w-full space-y-5">
           <TopBar
             activeTab={activeTab}
             setActiveTab={setActiveTab}
-            activeCohort={activeCohort}
-            onCohortSwitch={handleCohortSwitch}
+            datasetsCatalog={datasetsCatalog}
+            activeDatasetId={mlState?.active_dataset_id || 'Mathematics'}
+            onDatasetSwitch={handleDatasetSwitch}
             passRate={passRate}
-            pageTitle={PAGE_TITLES[activeTab] || 'Student Performance Analytics'}
+            pageTitle={PAGE_TITLES[activeTab] || 'Analytics Workbench'}
           />
 
           <main>
             {activeTab === 'dashboard' && (
               <Dashboard
-                activeCohort={activeCohort}
-                onCohortSwitch={handleCohortSwitch}
-                selectedStudent={selectedStudent}
+                activeDatasetId={mlState?.active_dataset_id}
+                onDatasetSwitch={handleDatasetSwitch}
+                selectedRecord={selectedRecord}
+                mlState={mlState}
                 setActiveTab={setActiveTab}
               />
             )}
+            {activeTab === 'datasets' && (
+              <DatasetManager
+                datasetsCatalog={datasetsCatalog}
+                mlState={mlState}
+                onDatasetChanged={loadWorkspaceData}
+                onDatasetSwitch={handleDatasetSwitch}
+                setActiveTab={setActiveTab}
+              />
+            )}
+            {activeTab === 'cleaning' && (
+              <DataCleaning
+                mlState={mlState}
+                onDatasetChanged={loadWorkspaceData}
+              />
+            )}
+            {activeTab === 'analytics' && (
+              <Analytics mlState={mlState} />
+            )}
+            {activeTab === 'modellab' && (
+              <ModelLab mlState={mlState} />
+            )}
             {activeTab === 'predictor' && (
-              <Predictor activeCohort={activeCohort} onPredictionSaved={loadGlobalData} />
+              <Predictor
+                mlState={mlState}
+                onPredictionSaved={loadWorkspaceData}
+              />
             )}
             {activeTab === 'students' && (
               <Students
-                activeCohort={activeCohort}
-                onSelectStudentForProfile={(stu) => {
-                  setSelectedStudent(stu);
+                mlState={mlState}
+                onSelectRecordForProfile={(rec) => {
+                  setSelectedRecord(rec);
                   setActiveTab('dashboard');
                 }}
               />
             )}
-            {activeTab === 'cleaning' && (
-              <DataCleaning activeCohort={activeCohort} />
-            )}
-            {activeTab === 'analytics' && (
-              <Analytics activeCohort={activeCohort} />
-            )}
-            {activeTab === 'modellab' && (
-              <ModelLab activeCohort={activeCohort} />
-            )}
-            {activeTab === 'history' && (
-              <History />
-            )}
-            {activeTab === 'about' && (
-              <About />
-            )}
+            {activeTab === 'history' && <History />}
           </main>
         </div>
       </div>

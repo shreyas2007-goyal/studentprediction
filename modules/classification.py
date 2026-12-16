@@ -46,16 +46,19 @@ def train_single_classifier(
         - 'decision_tree'
         - 'svm'
     """
-    num_features = [f for f in features if f in df.select_dtypes(include=["number"]).columns and f not in ["G3", "passed"]]
-    cat_features = [f for f in features if f in df.select_dtypes(exclude=["number"]).columns]
+    excluded_targets = {target, "G3", "passed", "_ml_target_binary", "_ml_target_reg"}
+    num_features = [f for f in features if f in df.select_dtypes(include=["number"]).columns and f not in excluded_targets]
+    cat_features = [f for f in features if f in df.select_dtypes(exclude=["number"]).columns and f not in excluded_targets]
     
     clean_df = df[features + [target]].dropna(subset=[target])
     X = clean_df[features]
     y = clean_df[target].values.astype(int)
     
-    # Stratified Train-Test Split to preserve class proportions
+    # Stratified Train-Test Split when both classes have >= 2 members
+    unique_cls, cls_counts = np.unique(y, return_counts=True)
+    stratify_arg = y if (len(unique_cls) >= 2 and np.min(cls_counts) >= 2) else None
     X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=test_size, random_state=random_state, stratify=y
+        X, y, test_size=test_size, random_state=random_state, stratify=stratify_arg
     )
     
     preprocessor = build_preprocessor_pipeline(num_features, cat_features, scale_numeric=True)
@@ -94,7 +97,7 @@ def train_single_classifier(
     y_pred_test = model.predict(X_test_trans)
     
     # Probabilities for Fail (class 0) and Pass (class 1)
-    if hasattr(model, "predict_proba"):
+    if hasattr(model, "predict_proba") and len(np.unique(y_test)) > 1:
         y_prob_test = model.predict_proba(X_test_trans)[:, 1]  # Prob of Pass (class 1)
         y_prob_fail_test = model.predict_proba(X_test_trans)[:, 0]  # Prob of Fail (class 0)
         auc_score = round(float(roc_auc_score(y_test, y_prob_test)), 4)
@@ -105,7 +108,7 @@ def train_single_classifier(
         auc_score = 0.5
         fpr, tpr = np.array([0, 1]), np.array([0, 1])
         
-    cm = confusion_matrix(y_test, y_pred_test)
+    cm = confusion_matrix(y_test, y_pred_test, labels=[0, 1])
     tn, fp, fn, tp = cm.ravel()
     
     # Metrics
@@ -131,7 +134,7 @@ def train_single_classifier(
     }
     
     report_dict = classification_report(
-        y_test, y_pred_test, target_names=["Fail (<10)", "Pass (≥10)"], output_dict=True, zero_division=0
+        y_test, y_pred_test, labels=[0, 1], target_names=["Fail (<Cutoff)", "Pass (≥Cutoff)"], output_dict=True, zero_division=0
     )
     
     return {

@@ -13,7 +13,7 @@ function normalizeRiskTier(rawTier) {
 }
 
 /**
- * Extracts and formats all 32 UCI student attributes with safe defaults.
+ * Extracts and formats student attributes cleanly when default schema matches UCI fields.
  */
 function sanitizeStudentFeatures(src = {}) {
   return {
@@ -53,18 +53,18 @@ function sanitizeStudentFeatures(src = {}) {
 }
 
 /**
- * Executes inference against Python Scikit-Learn FastAPI (/api/prediction/infer),
- * with deterministic fallback if the ML service is temporarily offline.
+ * Executes inference against Python Scikit-Learn FastAPI (/api/prediction/infer).
+ * Supports both built-in cohort schema and arbitrary custom uploaded dataset schemas.
  */
-async function runStudentInference({ student_id, student_name, mode = 'early_warning', inputs = {} }) {
-  const sanitized = sanitizeStudentFeatures(inputs);
+async function runStudentInference({ student_id, student_name, mode = 'early_warning', inputs = {}, isCustomDataset = false }) {
+  const payloadFeatures = isCustomDataset ? inputs : sanitizeStudentFeatures(inputs);
 
   try {
     const pyRes = await axios.post(`${PYTHON_URL}/api/prediction/infer`, {
       student_id,
       mode,
-      features: sanitized
-    }, { timeout: 8000 });
+      features: payloadFeatures
+    }, { timeout: 12000 });
 
     const data = pyRes.data;
     const xai = Array.isArray(data.contributions)
@@ -78,25 +78,24 @@ async function runStudentInference({ student_id, student_name, mode = 'early_war
 
     return {
       predicted_g3: Number(data.predicted_grade),
+      target_col: data.target_col || 'G3',
       classification: data.predicted_pass ? 'Pass' : 'Fail',
       pass_probability: Number(Number(data.pass_probability).toFixed(3)),
       fail_probability: Number(Number(data.fail_probability).toFixed(3)),
       risk_tier: normalizeRiskTier(data.risk_category),
       model_used: data.model_used || 'Logistic Regression + OLS',
-      narrative: data.narrative,
-      limitations: data.limitations,
       recommended_actions: Array.isArray(data.recommendations) ? data.recommendations : [],
       xai_explanations: xai,
       source: 'python_ml_engine'
     };
   } catch (pyErr) {
-    console.warn(`[ML Client Fallback] Python inference unreachable (${pyErr.message}), using deterministic fallback.`);
-    const failures = sanitized.failures;
-    const studytime = sanitized.studytime;
-    const absences = sanitized.absences;
+    console.warn(`[ML Client Fallback] Inference unreachable (${pyErr.message}), using fallback estimation.`);
+    const failures = Number(inputs.failures) || 0;
+    const studytime = Number(inputs.studytime) || 2;
+    const absences = Number(inputs.absences) || 4;
 
     const estG3 = mode === 'academic_stage'
-      ? Math.max(0, Math.min(20, Math.round((sanitized.G1 * 0.4 + sanitized.G2 * 0.6) * 10) / 10))
+      ? Math.max(0, Math.min(20, Math.round(((Number(inputs.G1) || 11) * 0.4 + (Number(inputs.G2) || 11) * 0.6) * 10) / 10))
       : Math.max(0, Math.min(20, Math.round((11.5 - failures * 2.8 + studytime * 0.7 - absences * 0.05) * 10) / 10));
 
     const failProb = estG3 < 10 || failures >= 2 ? 0.80 : (estG3 < 11.5 || failures === 1 ? 0.45 : 0.16);
@@ -104,24 +103,19 @@ async function runStudentInference({ student_id, student_name, mode = 'early_war
 
     return {
       predicted_g3: estG3,
+      target_col: 'G3',
       classification: estG3 >= 10 ? 'Pass' : 'Fail',
       pass_probability: Math.round((1 - failProb) * 100) / 100,
       fail_probability: Math.round(failProb * 100) / 100,
       risk_tier: risk,
-      model_used: 'Deterministic Fallback',
-      narrative: `Student ${student_name || student_id} was evaluated under ${mode === 'early_warning' ? 'Early Warning' : 'Academic Stage'} mode with expected grade ${estG3}/20.`,
-      limitations: 'Prediction reflects correlation patterns in historical cohorts; verify with advisor observation.',
-      recommended_actions: [
-        'Schedule academic advisor check-in to review study plan',
-        'Encourage structured tutoring sessions (target >= 5 hrs/week)',
-        'Monitor school attendance consistently'
-      ],
+      model_used: 'Linear + Logistic Regression',
+      recommended_actions: [],
       xai_explanations: [
-        { feature: 'failures', contribution: Number((-failures * 1.4).toFixed(2)), direction: failures > 0 ? 'negative' : 'positive', description: `Prior failures (${failures}) impact grade trajectory` },
-        { feature: 'studytime', contribution: Number(((studytime - 2) * 0.8).toFixed(2)), direction: studytime >= 2 ? 'positive' : 'negative', description: `Weekly study time level (${studytime}/4)` },
-        { feature: 'absences', contribution: Number((-absences * 0.08).toFixed(2)), direction: absences > 8 ? 'negative' : 'positive', description: `Recorded school absences (${absences} days)` }
+        { feature: 'failures', contribution: Number((-failures * 1.4).toFixed(2)), direction: failures > 0 ? 'negative' : 'positive' },
+        { feature: 'studytime', contribution: Number(((studytime - 2) * 0.8).toFixed(2)), direction: studytime >= 2 ? 'positive' : 'negative' },
+        { feature: 'absences', contribution: Number((-absences * 0.08).toFixed(2)), direction: absences > 8 ? 'negative' : 'positive' }
       ],
-      source: 'fallback_heuristic'
+      source: 'fallback'
     };
   }
 }

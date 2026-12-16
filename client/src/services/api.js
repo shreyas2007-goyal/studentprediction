@@ -7,15 +7,13 @@ const api = axios.create({
   }
 });
 
-// Core State & Telemetry
+// Core Telemetry
 export const getStats = () => api.get('/stats').then(res => res.data);
 export const getHealth = () => api.get('/health').then(res => res.data);
 
-// Students (MongoDB / Document Store + ML Inference)
+// Students CRUD (built-in MongoDB / Document Store)
 export const getStudents = (params) => api.get('/students', { params }).then(res => res.data);
-export const getStudent = (id) => api.get(`/students/${id}`).then(res => res.data);
 export const createStudent = (data) => api.post('/students', data).then(res => res.data);
-export const updateStudent = (id, data) => api.put(`/students/${id}`, data).then(res => res.data);
 export const deleteStudent = (id) => api.delete(`/students/${id}`).then(res => res.data);
 export const predictStudent = (id, mode = 'early_warning') => api.post(`/students/${id}/predict`, { mode }).then(res => res.data);
 
@@ -24,12 +22,32 @@ export const getPredictions = (params) => api.get('/predictions', { params }).th
 export const makePrediction = (data) => api.post('/predictions', data).then(res => res.data);
 export const deletePrediction = (id) => api.delete(`/predictions/${id}`).then(res => res.data);
 
-// Python ML Service Proxy Endpoints
+// Multi-Format Dataset Management & Cleaning
 export const getMLState = () => api.get('/ml/state').then(res => res.data);
+export const getDatasetsCatalog = () => api.get('/ml/datasets/list').then(res => res.data);
+export const getDatasetRecords = (params) => api.get('/ml/dataset/records', { params }).then(res => res.data);
 export const getDashboardSummary = () => api.get('/ml/dashboard-summary').then(res => res.data);
 export const getMLDatasets = () => api.get('/ml/datasets').then(res => res.data);
-export const switchCohort = (cohort) => api.post('/ml/cohort/switch', { cohort }).then(res => res.data);
+export const switchCohort = (dataset_id) => api.post('/ml/cohort/switch', { dataset_id }).then(res => res.data);
+export const configureDataset = (params) => api.post('/ml/dataset/configure', params).then(res => res.data);
+export const deleteDatasetById = (id) => api.delete(`/ml/dataset/${encodeURIComponent(id)}`).then(res => res.data);
+
+export const uploadDatasetFile = (file, datasetName, sheetName) => {
+  const formData = new FormData();
+  formData.append('file', file);
+  if (datasetName) formData.append('dataset_name', datasetName);
+  if (sheetName) formData.append('sheet_name', sheetName);
+  return api.post('/ml/dataset/upload', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' }
+  }).then(res => res.data);
+};
+
+// Cleaning & Training
 export const runDataCleaning = (params) => api.post('/ml/cleaning/run', params || {}).then(res => res.data);
+export const resetDataCleaning = () => api.post('/ml/cleaning/reset').then(res => res.data);
+export const trainAllModels = (params) => api.post('/ml/train-all', params || {}).then(res => res.data);
+
+// Analytics & Modeling Endpoints
 export const getMLEda = () => api.get('/ml/eda').then(res => res.data);
 export const runSimpleRegression = (params) => api.post('/ml/regression/simple', params).then(res => res.data);
 export const runMultipleRegression = (params) => api.post('/ml/regression/multiple', params).then(res => res.data);

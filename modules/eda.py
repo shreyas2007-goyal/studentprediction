@@ -42,8 +42,11 @@ def compute_statistical_summary(df: pd.DataFrame, columns: List[str] = None) -> 
 
 
 def compute_correlations_with_target(df: pd.DataFrame, target: str = "G3") -> pd.DataFrame:
-    """Computes Pearson correlation and p-values of all numerical features with target G3."""
-    num_cols = [c for c in df.select_dtypes(include=["number"]).columns if c != target and c != "passed"]
+    """Computes Pearson correlation and p-values of all numerical features with target."""
+    if target not in df.columns or not pd.api.types.is_numeric_dtype(df[target]):
+        return pd.DataFrame(columns=["Feature", "Pearson r", "Abs Correlation", "p-value", "Significance"])
+    excluded = {target, "passed", "_ml_target_binary", "_ml_target_reg"}
+    num_cols = [c for c in df.select_dtypes(include=["number"]).columns if c not in excluded]
     
     records = []
     for col in num_cols:

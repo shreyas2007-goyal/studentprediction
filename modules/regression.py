@@ -28,8 +28,8 @@ def train_simple_linear_regression(
     Trains a univariate Ordinary Least Squares (OLS) Linear Regression model.
     """
     clean_df = df[[feature, target]].dropna()
-    X = clean_df[[feature]].values
-    y = clean_df[target].values
+    X = pd.to_numeric(clean_df[feature], errors="coerce").fillna(0).values.reshape(-1, 1)
+    y = pd.to_numeric(clean_df[target], errors="coerce").fillna(0).values
     
     X_train, X_test, y_train, y_test = train_test_split(
         X, y, test_size=test_size, random_state=random_state
@@ -41,8 +41,8 @@ def train_simple_linear_regression(
     y_pred_train = model.predict(X_train)
     y_pred_test = model.predict(X_test)
     
-    # Clip predictions to valid grade range [0, 20]
-    y_pred_test_clipped = np.clip(y_pred_test, 0, 20)
+    # Clip predictions to 0-20 only for standard UCI G3 grading scale
+    y_pred_test_clipped = np.clip(y_pred_test, 0, 20) if target == "G3" else y_pred_test
     
     metrics = {
         "train_mae": round(float(mean_absolute_error(y_train, y_pred_train)), 3),
@@ -55,7 +55,7 @@ def train_simple_linear_regression(
         "test_r2": round(float(r2_score(y_test, y_pred_test_clipped)), 4),
         "slope": round(float(model.coef_[0]), 4),
         "intercept": round(float(model.intercept_), 4),
-        "formula": f"G3 = {model.intercept_:.2f} + ({model.coef_[0]:.2f} × {feature})"
+        "formula": f"{target} = {model.intercept_:.2f} + ({model.coef_[0]:.2f} × {feature})"
     }
     
     return {
@@ -80,13 +80,14 @@ def train_multiple_linear_regression(
     """
     Trains a Multivariate Linear Regression model using an end-to-end ColumnTransformer pipeline.
     """
-    # Separate numeric and categorical features
-    num_features = [f for f in features if f in df.select_dtypes(include=["number"]).columns and f != target and f != "passed"]
-    cat_features = [f for f in features if f in df.select_dtypes(exclude=["number"]).columns]
+    # Separate numeric and categorical features excluding target leakage
+    excluded_targets = {target, "passed", "_ml_target_binary", "_ml_target_reg"}
+    num_features = [f for f in features if f in df.select_dtypes(include=["number"]).columns and f not in excluded_targets]
+    cat_features = [f for f in features if f in df.select_dtypes(exclude=["number"]).columns and f not in excluded_targets]
     
     clean_df = df[features + [target]].dropna(subset=[target])
     X = clean_df[features]
-    y = clean_df[target].values
+    y = pd.to_numeric(clean_df[target], errors="coerce").values
     
     X_train, X_test, y_train, y_test = train_test_split(
         X, y, test_size=test_size, random_state=random_state
@@ -102,7 +103,7 @@ def train_multiple_linear_regression(
     y_pred_train = model.predict(X_train_trans)
     y_pred_test = model.predict(X_test_trans)
     
-    y_pred_test_clipped = np.clip(y_pred_test, 0, 20)
+    y_pred_test_clipped = np.clip(y_pred_test, 0, 20) if target == "G3" else y_pred_test
     
     # Extract feature names from preprocessor
     try:
@@ -134,6 +135,7 @@ def train_multiple_linear_regression(
         "model": model,
         "preprocessor": preprocessor,
         "features": features,
+        "target": target,
         "metrics": metrics,
         "coefficients_df": coef_df,
         "y_test": y_test,

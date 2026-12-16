@@ -36,13 +36,26 @@ DEFAULT_CLUSTER_FEATURES = [
 ]
 
 
+def _resolve_numeric_cluster_features(df: pd.DataFrame, features: List[str] = None) -> List[str]:
+    """Resolves numeric features for clustering, falling back cleanly for custom datasets."""
+    excluded = {"passed", "_ml_target_binary", "_ml_target_reg"}
+    if features is not None:
+        resolved = [f for f in features if f in df.columns and pd.api.types.is_numeric_dtype(df[f]) and f not in excluded]
+    else:
+        resolved = [f for f in DEFAULT_CLUSTER_FEATURES if f in df.columns and pd.api.types.is_numeric_dtype(df[f])]
+    if len(resolved) < 2:
+        resolved = [
+            c for c in df.select_dtypes(include=["number"]).columns
+            if c not in excluded and not df[c].isnull().all()
+        ][:12]
+    return resolved
+
+
 def prepare_clustering_data(df: pd.DataFrame, features: List[str] = None) -> Tuple[np.ndarray, StandardScaler, List[str]]:
     """Selects numerical features and applies StandardScaler."""
-    if features is None:
-        features = [f for f in DEFAULT_CLUSTER_FEATURES if f in df.columns]
-    else:
-        features = [f for f in features if f in df.columns and pd.api.types.is_numeric_dtype(df[f])]
-        
+    features = _resolve_numeric_cluster_features(df, features)
+    if not features:
+        raise ValueError("Dataset requires at least 2 numerical columns for clustering.")
     X_raw = df[features].dropna().values
     scaler = StandardScaler()
     X_scaled = scaler.fit_transform(X_raw)
@@ -126,10 +139,12 @@ def run_kmeans_clustering(
     Executes K-Means clustering, computes PCA projection for visualization,
     and assigns data-driven descriptive labels based on actual cluster characteristics.
     """
-    if features is None:
-        features = [f for f in DEFAULT_CLUSTER_FEATURES if f in df.columns]
+    if features is None or len([f for f in features if f in df.columns]) < 2:
+        features = _resolve_numeric_cluster_features(df, features)
         
     clean_df = df[features].dropna().copy()
+    if len(clean_df) < n_clusters:
+        raise ValueError(f"Insufficient valid rows ({len(clean_df)}) for {n_clusters} clusters.")
     scaler = StandardScaler()
     X_scaled = scaler.fit_transform(clean_df)
     
@@ -139,10 +154,11 @@ def run_kmeans_clustering(
     clean_df["Cluster"] = cluster_labels
     
     # 2D PCA projection for visualization
-    pca = PCA(n_components=2, random_state=config.DEFAULT_RANDOM_STATE)
+    n_comp = min(2, X_scaled.shape[1])
+    pca = PCA(n_components=n_comp, random_state=config.DEFAULT_RANDOM_STATE)
     coords_2d = pca.fit_transform(X_scaled)
     clean_df["PCA1"] = coords_2d[:, 0]
-    clean_df["PCA2"] = coords_2d[:, 1]
+    clean_df["PCA2"] = coords_2d[:, 1] if n_comp >= 2 else 0.0
     
     # Also attach G3 and passed if available in original df
     if "G3" in df.columns:
@@ -169,8 +185,8 @@ def run_hierarchical_clustering(
     """
     Executes Hierarchical (Agglomerative) Clustering.
     """
-    if features is None:
-        features = [f for f in DEFAULT_CLUSTER_FEATURES if f in df.columns]
+    if features is None or len([f for f in features if f in df.columns]) < 2:
+        features = _resolve_numeric_cluster_features(df, features)
         
     clean_df = df[features].dropna().copy()
     scaler = StandardScaler()
@@ -181,10 +197,11 @@ def run_hierarchical_clustering(
     clean_df["Cluster"] = cluster_labels
     
     # 2D PCA
-    pca = PCA(n_components=2, random_state=config.DEFAULT_RANDOM_STATE)
+    n_comp = min(2, X_scaled.shape[1])
+    pca = PCA(n_components=n_comp, random_state=config.DEFAULT_RANDOM_STATE)
     coords_2d = pca.fit_transform(X_scaled)
     clean_df["PCA1"] = coords_2d[:, 0]
-    clean_df["PCA2"] = coords_2d[:, 1]
+    clean_df["PCA2"] = coords_2d[:, 1] if n_comp >= 2 else 0.0
     
     if "G3" in df.columns:
         clean_df["G3"] = df.loc[clean_df.index, "G3"]
@@ -276,10 +293,9 @@ def plot_cluster_pca_scatter(clustered_df: pd.DataFrame) -> go.Figure:
 
 def generate_dendrogram_figure(df: pd.DataFrame, sample_size: int = 60, features: List[str] = None) -> bytes:
     """Generates PNG bytes of hierarchical clustering dendrogram via Scipy."""
-    if features is None:
-        features = [f for f in DEFAULT_CLUSTER_FEATURES if f in df.columns]
-        
-    sample_df = df[features].dropna().sample(n=min(sample_size, len(df)), random_state=config.DEFAULT_RANDOM_STATE)
+    features = _resolve_numeric_cluster_features(df, features)
+    clean_sub = df[features].dropna()
+    sample_df = clean_sub.sample(n=min(sample_size, len(clean_sub)), random_state=config.DEFAULT_RANDOM_STATE)
     scaler = StandardScaler()
     X_scaled = scaler.fit_transform(sample_df)
     

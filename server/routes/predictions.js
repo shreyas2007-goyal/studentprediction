@@ -48,12 +48,13 @@ router.post('/', async (req, res) => {
     const {
       mode = 'early_warning',
       cohort = 'Mathematics',
-      student_id = 'STU-ADVISORY',
-      student_name = 'Custom Profile',
-      inputs = {}
+      student_id = 'REC-001',
+      student_name = 'Custom Record',
+      inputs = {},
+      isCustomDataset = false
     } = req.body;
 
-    const mlResult = await runStudentInference({ student_id, student_name, mode, inputs });
+    const mlResult = await runStudentInference({ student_id, student_name, mode, inputs, isCustomDataset });
 
     const predictionDoc = await Prediction.create({
       prediction_id: 'PRED-' + Date.now(),

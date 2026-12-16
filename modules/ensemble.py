@@ -8,6 +8,7 @@ import joblib
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.linear_model import LogisticRegression
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.model_selection import StratifiedKFold
 from sklearn.inspection import permutation_importance
@@ -37,14 +38,17 @@ def run_stratified_kfold_cv(
     Executes rigorous Stratified K-Fold Cross-Validation, calculating Mean ± Standard Deviation
     across accuracy, precision, recall (Fail class), and F1-score without data leakage.
     """
-    num_features = [f for f in features if f in df.select_dtypes(include=["number"]).columns and f not in ["G3", "passed"]]
-    cat_features = [f for f in features if f in df.select_dtypes(exclude=["number"]).columns]
+    excluded_targets = {target, "G3", "passed", "_ml_target_binary", "_ml_target_reg"}
+    num_features = [f for f in features if f in df.select_dtypes(include=["number"]).columns and f not in excluded_targets]
+    cat_features = [f for f in features if f in df.select_dtypes(exclude=["number"]).columns and f not in excluded_targets]
     
     clean_df = df[features + [target]].dropna(subset=[target])
     X = clean_df[features]
     y = clean_df[target].values.astype(int)
     
-    skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=random_state)
+    _, counts = np.unique(y, return_counts=True)
+    effective_splits = max(2, min(n_splits, int(np.min(counts)))) if len(counts) > 1 else 2
+    skf = StratifiedKFold(n_splits=effective_splits, shuffle=True, random_state=random_state)
     
     accuracies = []
     precisions_fail = []
@@ -76,6 +80,12 @@ def run_stratified_kfold_cv(
                 min_samples_leaf=4,
                 random_state=random_state
             )
+        elif model_type == "logistic_regression":
+            model = LogisticRegression(
+                max_iter=1000,
+                random_state=random_state,
+                solver="lbfgs"
+            )
         else:
             raise ValueError(f"Unknown model_type '{model_type}'.")
             
@@ -92,7 +102,7 @@ def run_stratified_kfold_cv(
         recalls_fail.append(recall_score(y_val_f, y_val_pred, pos_label=0, zero_division=0))
         f1s_fail.append(f1_score(y_val_f, y_val_pred, pos_label=0, zero_division=0))
         f1s_macro.append(f1_score(y_val_f, y_val_pred, average="macro", zero_division=0))
-        roc_aucs.append(roc_auc_score(y_val_f, y_val_prob))
+        roc_aucs.append(roc_auc_score(y_val_f, y_val_prob) if len(np.unique(y_val_f)) > 1 else 0.5)
         
     cv_summary = {
         "model_type": model_type,
@@ -128,16 +138,19 @@ def train_ensemble_random_forest(
     """
     Trains a full Random Forest model bundle with feature importance extraction.
     """
-    num_features = [f for f in features if f in df.select_dtypes(include=["number"]).columns and f not in ["G3", "passed"]]
-    cat_features = [f for f in features if f in df.select_dtypes(exclude=["number"]).columns]
+    excluded_targets = {target, "G3", "passed", "_ml_target_binary", "_ml_target_reg"}
+    num_features = [f for f in features if f in df.select_dtypes(include=["number"]).columns and f not in excluded_targets]
+    cat_features = [f for f in features if f in df.select_dtypes(exclude=["number"]).columns and f not in excluded_targets]
     
     clean_df = df[features + [target]].dropna(subset=[target])
     X = clean_df[features]
     y = clean_df[target].values.astype(int)
     
     from sklearn.model_selection import train_test_split
+    _, counts = np.unique(y, return_counts=True)
+    stratify_arg = y if (len(counts) > 1 and np.min(counts) >= 2) else None
     X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=test_size, random_state=random_state, stratify=y
+        X, y, test_size=test_size, random_state=random_state, stratify=stratify_arg
     )
     
     preprocessor = build_preprocessor_pipeline(num_features, cat_features, scale_numeric=True)

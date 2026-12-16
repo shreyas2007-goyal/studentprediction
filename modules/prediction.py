@@ -72,7 +72,8 @@ def predict_student_risk(
         # Fallback estimation from pass probability
         pred_grade = 10.0 + (pass_prob - 0.5) * 8.0
         
-    predicted_grade = round(float(np.clip(pred_grade, 0.0, 20.0)), 2)
+    is_g3 = regression_bundle is None or regression_bundle.get("target", "G3") == "G3"
+    predicted_grade = round(float(np.clip(pred_grade, 0.0, 20.0)) if is_g3 else float(pred_grade), 2)
     
     # 3. Determine Risk Category based on configurable thresholds
     if fail_prob >= threshold_high:
