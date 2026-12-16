@@ -1,5 +1,5 @@
 import React from 'react';
-import { Code2, ArrowLeft, ArrowRight, FolderPlus } from 'lucide-react';
+import { Code2, ArrowLeft, ArrowRight, FolderPlus, LogOut } from 'lucide-react';
 import { ProgressCircleMini } from './Charts';
 
 const WORKFLOW_ORDER = [
@@ -20,7 +20,9 @@ export default function TopBar({
   activeDatasetId,
   onDatasetSwitch,
   passRate = 67,
-  pageTitle
+  pageTitle,
+  currentUser,
+  onLogout
 }) {
   const currentIndex = WORKFLOW_ORDER.findIndex(w => w.id === activeTab);
   const currentStep = WORKFLOW_ORDER[currentIndex >= 0 ? currentIndex : 0];
@@ -107,6 +109,18 @@ export default function TopBar({
             </button>
           </div>
         </div>
+
+        {/* Account Sign Out */}
+        {onLogout && (
+          <button
+            onClick={onLogout}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#FCEFEB] hover:bg-[#F9DFD8] border border-[#F8D4CD] text-[#D95344] text-xs font-bold transition-all"
+            title={`Signed in as ${currentUser?.name || currentUser?.user_id || 'User'}`}
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            Logout
+          </button>
+        )}
       </div>
     </header>
   );

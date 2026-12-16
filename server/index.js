@@ -8,6 +8,7 @@ const statsRoutes = require('./routes/stats');
 const studentRoutes = require('./routes/students');
 const predictionRoutes = require('./routes/predictions');
 const mlRoutes = require('./routes/ml');
+const authRoutes = require('./routes/auth');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -28,6 +29,7 @@ app.get('/api/health', (req, res) => {
 });
 
 // API Routes
+app.use('/api/auth', authRoutes);
 app.use('/api/stats', statsRoutes);
 app.use('/api/students', studentRoutes);
 app.use('/api/predictions', predictionRoutes);

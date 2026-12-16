@@ -1,10 +1,11 @@
 const mongoose = require('mongoose');
-const { studentSchema, predictionSchema } = require('./schemas');
+const { studentSchema, predictionSchema, userSchema } = require('./schemas');
 const { getStatus, loadFallback, saveFallback } = require('../config/db');
 
 // Compile Mongoose models
 let MongooseStudent;
 let MongoosePrediction;
+let MongooseUser;
 
 try {
   MongooseStudent = mongoose.model('Student', studentSchema);
@@ -16,6 +17,12 @@ try {
   MongoosePrediction = mongoose.model('Prediction', predictionSchema);
 } catch (e) {
   MongoosePrediction = mongoose.models.Prediction;
+}
+
+try {
+  MongooseUser = mongoose.model('User', userSchema);
+} catch (e) {
+  MongooseUser = mongoose.models.User;
 }
 
 // Fallback Document Model Generator
@@ -174,6 +181,7 @@ function createFallbackModel(collectionName, idField = '_id') {
 
 const FallbackStudent = createFallbackModel('students', 'student_id');
 const FallbackPrediction = createFallbackModel('predictions', 'prediction_id');
+const FallbackUser = createFallbackModel('users', 'user_id');
 
 // Dynamic Proxy that selects Mongoose if connected, else Fallback
 const Student = new Proxy({}, {
@@ -194,7 +202,17 @@ const Prediction = new Proxy({}, {
   }
 });
 
+const User = new Proxy({}, {
+  get: function (target, prop) {
+    if (getStatus().isConnected && MongooseUser) {
+      return MongooseUser[prop];
+    }
+    return FallbackUser[prop];
+  }
+});
+
 module.exports = {
   Student,
-  Prediction
+  Prediction,
+  User
 };

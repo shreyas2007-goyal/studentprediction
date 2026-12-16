@@ -60,7 +60,18 @@ const predictionSchema = new mongoose.Schema({
   createdAt: { type: Date, default: Date.now }
 });
 
+const userSchema = new mongoose.Schema({
+  user_id: { type: String, required: true, unique: true },
+  email: { type: String, required: true, unique: true },
+  name: { type: String, required: true },
+  role: { type: String, enum: ['student', 'faculty', 'admin'], default: 'student' },
+  department: { type: String, default: 'Computer Science & Engineering' },
+  passwordHash: { type: String, required: true },
+  createdAt: { type: Date, default: Date.now }
+});
+
 module.exports = {
   studentSchema,
-  predictionSchema
+  predictionSchema,
+  userSchema
 };

@@ -9,12 +9,14 @@ import ModelLab from './pages/ModelLab';
 import Predictor from './pages/Predictor';
 import Students from './pages/Students';
 import History from './pages/History';
+import LoginPage from './pages/LoginPage';
 import {
   getStats,
   getMLState,
   getDatasetsCatalog,
   getDatasetRecords,
-  switchCohort
+  switchCohort,
+  checkAuthSession
 } from './services/api';
 
 const PAGE_TITLES = {
@@ -29,12 +31,39 @@ const PAGE_TITLES = {
 };
 
 export default function App() {
+  const [authChecked, setAuthChecked] = useState(false);
+  const [currentUser, setCurrentUser] = useState(null);
   const [activeTab, setActiveTab] = useState('dashboard');
   const [stats, setStats] = useState(null);
   const [mlState, setMlState] = useState(null);
   const [datasetsCatalog, setDatasetsCatalog] = useState([]);
   const [recordsList, setRecordsList] = useState([]);
   const [selectedRecord, setSelectedRecord] = useState(null);
+
+  useEffect(() => {
+    async function restoreSession() {
+      const token = localStorage.getItem('campus_token');
+      if (!token) {
+        setAuthChecked(true);
+        return;
+      }
+      try {
+        const res = await checkAuthSession(token);
+        if (res?.success && res.user) {
+          setCurrentUser(res.user);
+        } else {
+          localStorage.removeItem('campus_token');
+          localStorage.removeItem('campus_user');
+        }
+      } catch (e) {
+        localStorage.removeItem('campus_token');
+        localStorage.removeItem('campus_user');
+      } finally {
+        setAuthChecked(true);
+      }
+    }
+    restoreSession();
+  }, []);
 
   const loadWorkspaceData = async () => {
     try {
@@ -58,8 +87,20 @@ export default function App() {
   };
 
   useEffect(() => {
-    loadWorkspaceData();
-  }, []);
+    if (currentUser) {
+      loadWorkspaceData();
+    }
+  }, [currentUser]);
+
+  const handleLoginSuccess = (user) => {
+    setCurrentUser(user);
+  };
+
+  const handleLogout = () => {
+    localStorage.removeItem('campus_token');
+    localStorage.removeItem('campus_user');
+    setCurrentUser(null);
+  };
 
   const handleDatasetSwitch = async (datasetId) => {
     try {
@@ -69,6 +110,18 @@ export default function App() {
       console.error(e);
     }
   };
+
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen bg-[#0b1426] flex items-center justify-center text-white text-sm font-semibold">
+        Loading Campus Portal...
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return <LoginPage onLoginSuccess={handleLoginSuccess} />;
+  }
 
   const passRate = mlState?.pass_pct ?? 67.1;
 
@@ -94,6 +147,8 @@ export default function App() {
             onDatasetSwitch={handleDatasetSwitch}
             passRate={passRate}
             pageTitle={PAGE_TITLES[activeTab] || 'Analytics Workbench'}
+            currentUser={currentUser}
+            onLogout={handleLogout}
           />
 
           <main>
