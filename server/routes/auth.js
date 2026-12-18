@@ -88,39 +88,51 @@ function formatSessionResponse(user, extra = {}) {
 
 async function ensureDefaultUsers() {
   try {
-    const defaults = [
-      {
-        user_id: 'demo_user',
-        email: 'demo@analyticsportal.local',
-        name: 'Demo User',
-        role: 'student',
-        department: 'Analytics',
-        authProvider: 'local',
-        passwordHash: hashPassword('Demo@1234')
-      },
-      {
+    // Demo account removed: remove any legacy demo_user record cleanly
+    const legacyDemo = await User.findOne({ user_id: 'demo_user' });
+    if (legacyDemo) {
+      await User.findByIdAndDelete(legacyDemo._id || legacyDemo.user_id);
+    }
+
+    const adminPass = process.env.PORTAL_ADMIN_PASS ? String(process.env.PORTAL_ADMIN_PASS).trim() : '';
+    if (adminPass) {
+      const adminAcc = {
         user_id: 'admin',
         email: 'admin@portal.local',
         name: 'Portal Admin',
         role: 'admin',
         department: 'Analytics',
         authProvider: 'local',
-        passwordHash: hashPassword('admin123')
-      }
-    ];
-
-    for (const acc of defaults) {
-      const exists = await User.findOne({ user_id: acc.user_id });
+        passwordHash: hashPassword(adminPass)
+      };
+      const exists = await User.findOne({ user_id: 'admin' });
       if (!exists) {
-        await User.create(acc);
+        await User.create(adminAcc);
       }
     }
   } catch (e) {
-    console.warn('[Auth] Default user seeding check skipped:', e.message);
+    console.warn('[Auth] User hygiene check skipped:', e.message);
   }
 }
 
 setTimeout(ensureDefaultUsers, 400);
+
+// GET /api/auth/providers -> Returns active provider capabilities (never secrets)
+router.get('/providers', async (req, res) => {
+  try {
+    const pyRes = await axios.get(`${PYTHON_URL}/api/auth/providers`, { timeout: 5000 });
+    return res.json(pyRes.data);
+  } catch {
+    const clientId = getGoogleClientId();
+    return res.json({
+      success: true,
+      emailOtpConfigured: Boolean(process.env.SMTP_USER && process.env.SMTP_PASS),
+      googleOAuthConfigured: Boolean(clientId),
+      googleClientId: clientId || null,
+      phoneOtpConfigured: Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN)
+    });
+  }
+});
 
 // GET /api/auth/google/config -> Returns whether Google Web OAuth Client ID is configured
 router.get('/google/config', (req, res) => {
@@ -242,6 +254,10 @@ async function forwardGoogleOtpRoute(req, res, pythonPath) {
 router.post('/google', (req, res) => forwardGoogleOtpRoute(req, res, '/api/auth/google/send-otp'));
 router.post('/google/send-otp', (req, res) => forwardGoogleOtpRoute(req, res, '/api/auth/google/send-otp'));
 router.post('/google/verify-otp', (req, res) => forwardGoogleOtpRoute(req, res, '/api/auth/google/verify-otp'));
+router.post('/email/send-otp', (req, res) => forwardGoogleOtpRoute(req, res, '/api/auth/email/send-otp'));
+router.post('/email/verify-otp', (req, res) => forwardGoogleOtpRoute(req, res, '/api/auth/email/verify-otp'));
+router.post('/phone/send-otp', (req, res) => forwardGoogleOtpRoute(req, res, '/api/auth/phone/send-otp'));
+router.post('/phone/verify-otp', (req, res) => forwardGoogleOtpRoute(req, res, '/api/auth/phone/verify-otp'));
 
 // Explicitly disable unverified sandbox passwordless bypass
 router.post('/google/sandbox', (req, res) => {

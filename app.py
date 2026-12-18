@@ -276,8 +276,13 @@ async def workspace_isolation_middleware(request: Request, call_next):
         path = request.url.path
         public_paths = {
             "/api/health",
+            "/api/auth/providers",
             "/api/auth/google/send-otp",
             "/api/auth/google/verify-otp",
+            "/api/auth/email/send-otp",
+            "/api/auth/email/verify-otp",
+            "/api/auth/phone/send-otp",
+            "/api/auth/phone/verify-otp",
         }
         if path.startswith("/api/") and path not in public_paths:
             auth_h = request.headers.get("authorization") or ""
@@ -296,8 +301,13 @@ async def workspace_isolation_middleware(request: Request, call_next):
             "/api/dataset/random",
             "/api/dataset/list",
             "/api/health",
+            "/api/auth/providers",
             "/api/auth/google/send-otp",
             "/api/auth/google/verify-otp",
+            "/api/auth/email/send-otp",
+            "/api/auth/email/verify-otp",
+            "/api/auth/phone/send-otp",
+            "/api/auth/phone/verify-otp",
         }
         req_ds_id = request.headers.get("X-Dataset-Id")
         req_ds_ver = request.headers.get("X-Dataset-Version")
@@ -471,6 +481,72 @@ async def py_google_send_otp(request: Request, payload: Dict[str, Any]):
         return JSONResponse(status_code=400, content={"success": False, "error": str(e)})
     except Exception:
         return JSONResponse(status_code=500, content={"success": False, "error": "Failed to send verification OTP."})
+
+
+@app.get("/api/auth/providers")
+async def py_auth_providers():
+    return {"success": True, **auth_service.get_auth_providers_status()}
+
+
+@app.post("/api/auth/email/send-otp")
+async def py_email_send_otp(request: Request, payload: Dict[str, Any]):
+    client_ip = request.client.host if request.client else "unknown"
+    try:
+        return auth_service.request_google_otp(
+            email=payload.get("email"),
+            name=payload.get("name"),
+            client_ip=client_ip,
+            require_gmail=False,
+        )
+    except auth_service.MailDeliveryNotConfiguredError as e:
+        return JSONResponse(status_code=503, content={"success": False, "code": "OTP_MAIL_UNCONFIGURED", "error": str(e)})
+    except auth_service.RateLimitError as e:
+        return JSONResponse(status_code=429, content={"success": False, "error": str(e)})
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"success": False, "error": str(e)})
+    except Exception:
+        return JSONResponse(status_code=500, content={"success": False, "error": "Failed to send verification OTP."})
+
+
+@app.post("/api/auth/email/verify-otp")
+async def py_email_verify_otp(payload: Dict[str, Any]):
+    return await py_google_verify_otp(payload)
+
+
+@app.post("/api/auth/phone/send-otp")
+async def py_phone_send_otp(request: Request, payload: Dict[str, Any]):
+    client_ip = request.client.host if request.client else "unknown"
+    try:
+        return auth_service.request_phone_otp(
+            phone=str(payload.get("phone") or ""),
+            name=payload.get("name"),
+            client_ip=client_ip,
+        )
+    except auth_service.SmsDeliveryNotConfiguredError as e:
+        return JSONResponse(status_code=503, content={"success": False, "code": "SMS_UNCONFIGURED", "error": str(e)})
+    except auth_service.RateLimitError as e:
+        return JSONResponse(status_code=429, content={"success": False, "error": str(e)})
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"success": False, "error": str(e)})
+    except Exception:
+        return JSONResponse(status_code=500, content={"success": False, "error": "Failed to send SMS verification OTP."})
+
+
+@app.post("/api/auth/phone/verify-otp")
+async def py_phone_verify_otp(payload: Dict[str, Any]):
+    try:
+        return auth_service.verify_phone_otp(
+            challenge_token=str(payload.get("challenge_token") or ""),
+            otp_code=str(payload.get("otp") or ""),
+        )
+    except auth_service.RateLimitError as e:
+        return JSONResponse(status_code=429, content={"success": False, "error": str(e)})
+    except PermissionError as e:
+        return JSONResponse(status_code=401, content={"success": False, "error": str(e)})
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"success": False, "error": str(e)})
+    except Exception:
+        return JSONResponse(status_code=500, content={"success": False, "error": "SMS verification failed."})
 
 
 @app.post("/api/auth/google/verify-otp")

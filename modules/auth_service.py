@@ -35,6 +35,7 @@ OAUTH_CFG_FILE = (config.RUNTIME_DIR / "oauth_config.json") if config.IS_SERVERL
 
 _EMAIL_RE = re.compile(r"^[^\s@<>()\[\]\\,;:\"]+@[^\s@<>()\[\]\\,;:\"]+\.[A-Za-z]{2,}$")
 _UID_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
+_PHONE_RE = re.compile(r"^\+[1-9]\d{7,14}$")
 _OTP_RE = re.compile(r"^\d{6}$")
 
 # Ephemeral anti-abuse stores (single-use challenge IDs, retry limits, send rate limiting)
@@ -49,6 +50,11 @@ _MAX_OTP_VERIFY_ATTEMPTS = 5
 
 class MailDeliveryNotConfiguredError(RuntimeError):
     """Raised when server email OTP delivery credentials (SMTP or Resend) are missing."""
+    pass
+
+
+class SmsDeliveryNotConfiguredError(RuntimeError):
+    """Raised when server SMS OTP delivery credentials (Twilio) are missing."""
     pass
 
 
@@ -103,8 +109,8 @@ def verify_token(token: Optional[str]) -> Optional[Dict[str, Any]]:
         parsed = json.loads(_b64url_decode(b64).decode("utf-8"))
         if not isinstance(parsed, dict):
             return None
-        if parsed.get("kind") == "gmail_otp":
-            # Never allow an OTP challenge token to authenticate as a session JWT
+        if parsed.get("kind") in {"gmail_otp", "email_otp", "phone_otp"}:
+            # Never allow any OTP challenge token to authenticate as a session JWT
             return None
         if not parsed.get("user_id"):
             return None
@@ -116,18 +122,11 @@ def verify_token(token: Optional[str]) -> Optional[Dict[str, Any]]:
 
 
 def _default_users() -> Dict[str, Dict[str, Any]]:
-    return {
-        "demo_user": {
-            "user_id": "demo_user",
-            "email": "demo@analyticsportal.local",
-            "name": "Demo User",
-            "role": "student",
-            "department": "Analytics",
-            "authProvider": "local",
-            "avatar": None,
-            "passwordHash": _hash_password("Demo@1234"),
-        },
-        "admin": {
+    users: Dict[str, Dict[str, Any]] = {}
+    # Demo account removed: only optional env-configured admin is seeded cleanly
+    admin_pwd = (os.environ.get("PORTAL_ADMIN_PASS") or "").strip()
+    if admin_pwd:
+        users["admin"] = {
             "user_id": "admin",
             "email": "admin@portal.local",
             "name": "Portal Admin",
@@ -135,9 +134,9 @@ def _default_users() -> Dict[str, Dict[str, Any]]:
             "department": "Analytics",
             "authProvider": "local",
             "avatar": None,
-            "passwordHash": _hash_password("admin123"),
-        },
-    }
+            "passwordHash": _hash_password(admin_pwd),
+        }
+    return users
 
 
 def _load_users() -> Dict[str, Dict[str, Any]]:
@@ -149,6 +148,13 @@ def _load_users() -> Dict[str, Dict[str, Any]]:
                 users.update(saved)
         except Exception:
             pass
+    # Ensure legacy demo or legacy hardcoded-password admin on disk can never authenticate
+    users.pop("demo_user", None)
+    admin_rec = users.get("admin")
+    if admin_rec and admin_rec.get("email") == "admin@portal.local":
+        env_admin_pwd = (os.environ.get("PORTAL_ADMIN_PASS") or "").strip()
+        if not env_admin_pwd or _verify_password("admin123", admin_rec.get("passwordHash", "")):
+            users.pop("admin", None)
     return users
 
 
@@ -316,19 +322,19 @@ def _send_otp_email(recipient_email: str, otp_code: str, recipient_name: str) ->
     sender_from = (os.environ.get("SMTP_FROM") or smtp_user or "noreply@scholarpulse.app").strip()
 
     safe_name = re.sub(r"[<>\r\n]", "", recipient_name or "User")[:64]
-    subject = "Your ScholarPulse Analytics Google Sign-In OTP"
+    subject = "Your ScholarPulse Analytics Verification OTP"
     text_body = (
         f"Hello {safe_name},\n\n"
         f"Your 6-digit verification code for ScholarPulse Analytics is: {otp_code}\n\n"
         "This code expires in 5 minutes and can only be used once.\n"
-        "If you did not initiate this Google Sign-In request, you can safely ignore this email."
+        "If you did not initiate this sign-in request, you can safely ignore this email."
     )
     html_body = (
         "<div style='font-family:Arial,sans-serif;max-width:460px;margin:auto;padding:24px;"
         "border:1px solid #e5eaf3;border-radius:14px;background:#ffffff;color:#1d2433;'>"
         "<h2 style='margin:0 0 8px;color:#5267F2;'>ScholarPulse Analytics</h2>"
         f"<p style='font-size:14px;'>Hello <strong>{safe_name}</strong>,</p>"
-        "<p style='font-size:14px;'>Use this 6-digit one-time passcode to complete your Google Sign-In:</p>"
+        "<p style='font-size:14px;'>Use this 6-digit one-time passcode to complete your portal sign-in:</p>"
         f"<div style='font-size:28px;font-weight:800;letter-spacing:8px;padding:14px 18px;"
         "background:#f4f6fa;border-radius:10px;text-align:center;color:#1d2433;margin:16px 0;'>"
         f"{otp_code}</div>"
@@ -383,19 +389,86 @@ def _send_otp_email(recipient_email: str, otp_code: str, recipient_name: str) ->
     )
 
 
+def get_auth_providers_status() -> Dict[str, Any]:
+    cid = get_google_client_id()
+    email_ok = bool(
+        ((os.environ.get("SMTP_USER") or "").strip() and (os.environ.get("SMTP_PASS") or "").strip())
+        or (os.environ.get("RESEND_API_KEY") or "").strip()
+    )
+    phone_ok = bool(
+        (os.environ.get("TWILIO_ACCOUNT_SID") or "").strip()
+        and (os.environ.get("TWILIO_AUTH_TOKEN") or "").strip()
+        and (
+            (os.environ.get("TWILIO_VERIFY_SERVICE_SID") or "").strip()
+            or (os.environ.get("TWILIO_FROM_NUMBER") or "").strip()
+        )
+    )
+    return {
+        "emailOtpConfigured": email_ok,
+        "googleOAuthConfigured": bool(cid),
+        "googleClientId": cid,
+        "phoneOtpConfigured": phone_ok,
+    }
+
+
+def _send_sms_otp(phone_e164: str, otp_code: str) -> bool:
+    """
+    Sends 6-digit SMS OTP via Twilio Programmable SMS or Twilio Verify REST API.
+    Returns True if Twilio Verify manages code verification remotely, False if local
+    HMAC digest verification is used with Twilio Messages API.
+    """
+    sid = (os.environ.get("TWILIO_ACCOUNT_SID") or "").strip()
+    tok = (os.environ.get("TWILIO_AUTH_TOKEN") or "").strip()
+    verify_sid = (os.environ.get("TWILIO_VERIFY_SERVICE_SID") or "").strip()
+    from_num = (os.environ.get("TWILIO_FROM_NUMBER") or "").strip()
+
+    if not (sid and tok and (verify_sid or from_num)):
+        raise SmsDeliveryNotConfiguredError(
+            "Phone SMS OTP is not configured on the server yet. Administrator must add Twilio "
+            "TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_FROM_NUMBER (or TWILIO_VERIFY_SERVICE_SID)."
+        )
+
+    basic_auth = base64.b64encode(f"{sid}:{tok}".encode("utf-8")).decode("ascii")
+    if verify_sid:
+        url = f"https://verify.twilio.com/v2/Services/{urllib.parse.quote(verify_sid)}/Verifications"
+        data = urllib.parse.urlencode({"To": phone_e164, "Channel": "sms"}).encode("utf-8")
+        req = urllib.request.Request(url, data=data, headers={"Authorization": f"Basic {basic_auth}"}, method="POST")
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            if resp.status >= 400:
+                raise RuntimeError("Twilio Verify SMS request failed.")
+        return True
+
+    url = f"https://api.twilio.com/2010-04-01/Accounts/{urllib.parse.quote(sid)}/Messages.json"
+    body_txt = f"Your ScholarPulse Analytics sign-in verification code is: {otp_code}. Valid for 5 minutes."
+    data = urllib.parse.urlencode({"To": phone_e164, "From": from_num, "Body": body_txt}).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers={"Authorization": f"Basic {basic_auth}"}, method="POST")
+    with urllib.request.urlopen(req, timeout=12) as resp:
+        if resp.status >= 400:
+            raise RuntimeError("Twilio SMS dispatch failed.")
+    return False
+
+
+def _mask_phone(phone: str) -> str:
+    if len(phone) <= 5:
+        return phone[:2] + "***"
+    return phone[:3] + "****" + phone[-3:]
+
+
 def request_google_otp(
     email: Optional[str] = None,
     name: Optional[str] = None,
     id_token: Optional[str] = None,
     access_token: Optional[str] = None,
     client_ip: str = "global",
+    require_gmail: bool = True,
 ) -> Dict[str, Any]:
     """
-    Initiates Google / Gmail Sign-In by generating a single-use 6-digit OTP and
-    emailing it to the user's Gmail inbox. Never returns the OTP in the API payload.
+    Initiates Email / Google Sign-In by generating a single-use 6-digit OTP and
+    emailing it to the user's inbox. Never returns the OTP in the API payload.
     """
     profile_sub: Optional[str] = None
     profile_pic: Optional[str] = None
+    provider_kind = "google" if require_gmail else "email"
 
     if id_token or access_token:
         gprof = _fetch_verified_google_profile(id_token=id_token, access_token=access_token)
@@ -403,20 +476,21 @@ def request_google_otp(
         clean_name = re.sub(r"[<>\r\n]", "", gprof["name"])[:64]
         profile_sub = gprof["sub"]
         profile_pic = gprof.get("picture")
+        provider_kind = "google"
     else:
         clean_email = str(email or "").strip().lower()
         if not _EMAIL_RE.match(clean_email):
-            raise ValueError("Please provide a valid Gmail address.")
-        if not (clean_email.endswith("@gmail.com") or clean_email.endswith("@googlemail.com")):
-            raise ValueError("Please enter a valid Google Gmail address (@gmail.com) or use Google OAuth.")
+            raise ValueError("Please provide a valid email address.")
+        if require_gmail and not (clean_email.endswith("@gmail.com") or clean_email.endswith("@googlemail.com")):
+            raise ValueError("For Google Sign-In, enter a @gmail.com address or switch to Email OTP.")
         raw_name = str(name or "").strip() or clean_email.split("@")[0].replace(".", " ").title()
-        clean_name = re.sub(r"[<>\r\n]", "", raw_name)[:64] or "Google User"
+        clean_name = re.sub(r"[<>\r\n]", "", raw_name)[:64] or "Portal User"
 
     now_s = time.time()
     rl_key = f"{client_ip}:{clean_email}"
     recent = [ts for ts in _OTP_SEND_WINDOW.get(rl_key, []) if now_s - ts < _OTP_WINDOW_SECONDS]
     if len(recent) >= _MAX_OTP_SENDS_PER_WINDOW:
-        raise RateLimitError("Too many OTP requests for this Gmail. Please wait 5 minutes before trying again.")
+        raise RateLimitError("Too many OTP requests for this email. Please wait 5 minutes before trying again.")
     recent.append(now_s)
     _OTP_SEND_WINDOW[rl_key] = recent
 
@@ -432,12 +506,13 @@ def request_google_otp(
     ).hexdigest()
 
     challenge_token = sign_payload({
-        "kind": "gmail_otp",
+        "kind": "gmail_otp" if provider_kind == "google" else "email_otp",
         "cid": cid,
         "email": clean_email,
         "name": clean_name,
         "picture": profile_pic,
         "sub": profile_sub,
+        "provider": provider_kind,
         "digest": otp_digest,
         "exp": int(now_s * 1000) + (_OTP_TTL_SECONDS * 1000),
     })
@@ -448,8 +523,137 @@ def request_google_otp(
         "challenge_token": challenge_token,
         "masked_email": _mask_email(clean_email),
         "expires_in": _OTP_TTL_SECONDS,
-        "message": f"Verification code sent to {_mask_email(clean_email)}. Check your Gmail inbox.",
+        "message": f"Verification code sent to {_mask_email(clean_email)}. Check your email inbox.",
     }
+
+
+def request_phone_otp(phone: str, name: Optional[str] = None, client_ip: str = "global") -> Dict[str, Any]:
+    clean_phone = re.sub(r"[\s()-]", "", str(phone or "").strip())
+    if not _PHONE_RE.match(clean_phone):
+        raise ValueError("Enter a valid phone number in international format (e.g. +919876543210).")
+    clean_name = re.sub(r"[<>\r\n]", "", str(name or "").strip())[:64] or f"User {clean_phone[-4:]}"
+
+    now_s = time.time()
+    rl_key = f"{client_ip}:{clean_phone}"
+    recent = [ts for ts in _OTP_SEND_WINDOW.get(rl_key, []) if now_s - ts < _OTP_WINDOW_SECONDS]
+    if len(recent) >= _MAX_OTP_SENDS_PER_WINDOW:
+        raise RateLimitError("Too many SMS OTP requests for this phone number. Please wait 5 minutes.")
+    recent.append(now_s)
+    _OTP_SEND_WINDOW[rl_key] = recent
+
+    otp_code = f"{secrets.randbelow(1_000_000):06d}"
+    remote_verify = _send_sms_otp(clean_phone, otp_code)
+
+    cid = secrets.token_hex(12)
+    secret = _get_token_secret()
+    otp_digest = "" if remote_verify else hmac.new(
+        secret.encode("utf-8"),
+        f"{cid}:{clean_phone}:{otp_code}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+    challenge_token = sign_payload({
+        "kind": "phone_otp",
+        "cid": cid,
+        "phone": clean_phone,
+        "name": clean_name,
+        "remote_verify": remote_verify,
+        "digest": otp_digest,
+        "exp": int(now_s * 1000) + (_OTP_TTL_SECONDS * 1000),
+    })
+
+    return {
+        "success": True,
+        "otp_required": True,
+        "challenge_token": challenge_token,
+        "masked_phone": _mask_phone(clean_phone),
+        "expires_in": _OTP_TTL_SECONDS,
+        "message": f"6-digit verification code sent via SMS to {_mask_phone(clean_phone)}.",
+    }
+
+
+def verify_phone_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
+    clean_otp = re.sub(r"\s+", "", str(otp_code or ""))
+    if not _OTP_RE.match(clean_otp):
+        raise ValueError("Please enter the 6-digit numeric SMS OTP.")
+    if not challenge_token or "." not in str(challenge_token):
+        raise PermissionError("Missing or invalid SMS verification challenge.")
+
+    try:
+        secret = _get_token_secret()
+        b64, sig = str(challenge_token).split(".", 1)
+        expected_sig = _b64url_encode(hmac.new(secret.encode("utf-8"), b64.encode("ascii"), hashlib.sha256).digest())
+        if not hmac.compare_digest(sig, expected_sig):
+            raise PermissionError("Invalid or tampered verification challenge.")
+        parsed = json.loads(_b64url_decode(b64).decode("utf-8"))
+    except PermissionError:
+        raise
+    except Exception:
+        raise PermissionError("Malformed verification challenge.")
+
+    if not isinstance(parsed, dict) or parsed.get("kind") != "phone_otp":
+        raise PermissionError("Invalid SMS OTP challenge token.")
+
+    cid = str(parsed.get("cid") or "")
+    now_ms = time.time() * 1000
+    if cid in _USED_OTP_CHALLENGES:
+        raise PermissionError("This OTP code has already been used.")
+    if not parsed.get("exp") or now_ms > float(parsed["exp"]):
+        raise PermissionError("This OTP code has expired.")
+
+    attempts = _OTP_VERIFY_ATTEMPTS.get(cid, 0)
+    if attempts >= _MAX_OTP_VERIFY_ATTEMPTS:
+        _USED_OTP_CHALLENGES[cid] = float(parsed["exp"])
+        raise RateLimitError("Too many incorrect OTP attempts.")
+
+    phone = str(parsed.get("phone") or "")
+    if parsed.get("remote_verify"):
+        sid = (os.environ.get("TWILIO_ACCOUNT_SID") or "").strip()
+        tok = (os.environ.get("TWILIO_AUTH_TOKEN") or "").strip()
+        verify_sid = (os.environ.get("TWILIO_VERIFY_SERVICE_SID") or "").strip()
+        basic_auth = base64.b64encode(f"{sid}:{tok}".encode("utf-8")).decode("ascii")
+        url = f"https://verify.twilio.com/v2/Services/{urllib.parse.quote(verify_sid)}/VerificationCheck"
+        data = urllib.parse.urlencode({"To": phone, "Code": clean_otp}).encode("utf-8")
+        req = urllib.request.Request(url, data=data, headers={"Authorization": f"Basic {basic_auth}"}, method="POST")
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            check_data = json.loads(resp.read().decode("utf-8"))
+        if check_data.get("status") != "approved":
+            _OTP_VERIFY_ATTEMPTS[cid] = attempts + 1
+            raise PermissionError("Incorrect SMS verification code.")
+    else:
+        expected_digest = hmac.new(
+            secret.encode("utf-8"),
+            f"{cid}:{phone}:{clean_otp}".encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        if not hmac.compare_digest(expected_digest, str(parsed.get("digest") or "")):
+            _OTP_VERIFY_ATTEMPTS[cid] = attempts + 1
+            remaining = _MAX_OTP_VERIFY_ATTEMPTS - _OTP_VERIFY_ATTEMPTS[cid]
+            raise PermissionError(f"Incorrect verification code. {remaining} attempt(s) remaining.")
+
+    _USED_OTP_CHALLENGES[cid] = float(parsed["exp"])
+    _OTP_VERIFY_ATTEMPTS.pop(cid, None)
+
+    clean_name = str(parsed.get("name") or f"User {phone[-4:]}")
+    pseudo_email = f"phone_{re.sub(r'[^0-9]', '', phone)}@phone.local"
+    users = _load_users()
+    uid = f"phone_{re.sub(r'[^0-9]', '', phone)[-10:]}"
+    existing = users.get(uid)
+    if not existing:
+        existing = {
+            "user_id": uid,
+            "email": pseudo_email,
+            "phone": phone,
+            "name": clean_name,
+            "role": "student",
+            "department": "Phone Sign-In",
+            "authProvider": "phone",
+            "avatar": None,
+            "passwordHash": "",
+        }
+        users[uid] = existing
+        _save_users(users)
+    return build_session_response(existing, extra={"otp_verified": True})
 
 
 def verify_google_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
@@ -475,7 +679,7 @@ def verify_google_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
     except Exception:
         raise PermissionError("Malformed verification challenge.")
 
-    if not isinstance(parsed, dict) or parsed.get("kind") != "gmail_otp":
+    if not isinstance(parsed, dict) or parsed.get("kind") not in {"gmail_otp", "email_otp"}:
         raise PermissionError("Invalid OTP challenge token.")
 
     cid = str(parsed.get("cid") or "")
@@ -517,16 +721,17 @@ def verify_google_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
 
     users = _load_users()
     existing = next((u for u in users.values() if u.get("email", "").lower() == email), None)
+    provider_val = str(parsed.get("provider") or ("google" if parsed.get("kind") == "gmail_otp" else "email"))
     if not existing:
         slug = re.sub(r"[^a-z0-9]", "", email.split("@")[0])[:12] or "user"
-        uid = f"google_{profile_sub[-8:]}" if profile_sub else f"google_{slug}_{secrets.token_hex(2)}"
+        uid = f"google_{profile_sub[-8:]}" if profile_sub else f"{provider_val}_{slug}_{secrets.token_hex(2)}"
         existing = {
             "user_id": uid,
             "email": email,
             "name": clean_name,
             "role": "student",
-            "department": "Google Sign-In",
-            "authProvider": "google",
+            "department": "Google Sign-In" if provider_val == "google" else "Email OTP",
+            "authProvider": provider_val,
             "avatar": profile_pic,
             "passwordHash": "",
         }

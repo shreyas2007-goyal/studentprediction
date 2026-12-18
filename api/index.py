@@ -89,11 +89,16 @@ async def security_and_auth_middleware(request: Request, call_next):
     path = request.url.path
     public_exact = {
         "/api/health",
+        "/api/auth/providers",
         "/api/auth/login",
         "/api/auth/register",
         "/api/auth/google",
         "/api/auth/google/send-otp",
         "/api/auth/google/verify-otp",
+        "/api/auth/email/send-otp",
+        "/api/auth/email/verify-otp",
+        "/api/auth/phone/send-otp",
+        "/api/auth/phone/verify-otp",
         "/api/auth/google/sandbox",
         "/api/auth/me",
     }
@@ -176,6 +181,11 @@ async def stats(request: Request):
 async def google_cfg_get():
     cid = auth_service.get_google_client_id()
     return {"success": True, "configured": bool(cid), "clientId": cid}
+
+
+@app.get("/api/auth/providers")
+async def auth_providers_status():
+    return {"success": True, **auth_service.get_auth_providers_status()}
 
 
 @app.post("/api/auth/google/config")
@@ -292,6 +302,68 @@ async def auth_google_verify_otp(request: Request):
         return JSONResponse(status_code=400, content={"success": False, "error": str(e)})
     except Exception:
         return JSONResponse(status_code=500, content={"success": False, "error": "OTP verification failed."})
+
+
+@app.post("/api/auth/email/send-otp")
+async def auth_email_send_otp(request: Request):
+    body = await request.json()
+    try:
+        return auth_service.request_google_otp(
+            email=body.get("email"),
+            name=body.get("name"),
+            client_ip=_get_client_ip(request),
+            require_gmail=False,
+        )
+    except auth_service.MailDeliveryNotConfiguredError as e:
+        return JSONResponse(status_code=503, content={"success": False, "code": "OTP_MAIL_UNCONFIGURED", "error": str(e)})
+    except auth_service.RateLimitError as e:
+        return JSONResponse(status_code=429, content={"success": False, "error": str(e)})
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"success": False, "error": str(e)})
+    except Exception:
+        return JSONResponse(status_code=500, content={"success": False, "error": "Failed to send verification OTP email."})
+
+
+@app.post("/api/auth/email/verify-otp")
+async def auth_email_verify_otp(request: Request):
+    return await auth_google_verify_otp(request)
+
+
+@app.post("/api/auth/phone/send-otp")
+async def auth_phone_send_otp(request: Request):
+    body = await request.json()
+    try:
+        return auth_service.request_phone_otp(
+            phone=str(body.get("phone") or ""),
+            name=body.get("name"),
+            client_ip=_get_client_ip(request),
+        )
+    except auth_service.SmsDeliveryNotConfiguredError as e:
+        return JSONResponse(status_code=503, content={"success": False, "code": "SMS_UNCONFIGURED", "error": str(e)})
+    except auth_service.RateLimitError as e:
+        return JSONResponse(status_code=429, content={"success": False, "error": str(e)})
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"success": False, "error": str(e)})
+    except Exception:
+        return JSONResponse(status_code=500, content={"success": False, "error": "Failed to send SMS OTP."})
+
+
+@app.post("/api/auth/phone/verify-otp")
+async def auth_phone_verify_otp(request: Request):
+    body = await request.json()
+    try:
+        return auth_service.verify_phone_otp(
+            challenge_token=str(body.get("challenge_token") or ""),
+            otp_code=str(body.get("otp") or ""),
+        )
+    except auth_service.RateLimitError as e:
+        return JSONResponse(status_code=429, content={"success": False, "error": str(e)})
+    except PermissionError as e:
+        return JSONResponse(status_code=401, content={"success": False, "error": str(e)})
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"success": False, "error": str(e)})
+    except Exception:
+        return JSONResponse(status_code=500, content={"success": False, "error": "SMS OTP verification failed."})
 
 
 @app.post("/api/auth/google/sandbox")

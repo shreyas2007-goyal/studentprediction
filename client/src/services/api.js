@@ -215,11 +215,16 @@ export const getHealth = () => api.get('/health').then(res => res.data);
 
 export const loginAccount = (payload) => api.post('/auth/login', payload).then(res => res.data);
 export const registerAccount = (payload) => api.post('/auth/register', payload).then(res => res.data);
+export const getAuthProviders = () => api.get('/auth/providers').then(res => res.data);
 export const getGoogleAuthConfig = () => api.get('/auth/google/config').then(res => res.data);
 export const saveGoogleAuthConfig = (clientId) => api.post('/auth/google/config', { clientId }).then(res => res.data);
 export const loginWithGoogleToken = (payload) => api.post('/auth/google', payload).then(res => res.data);
 export const requestGoogleOtp = (payload) => api.post('/auth/google/send-otp', payload).then(res => res.data);
 export const verifyGoogleOtp = (payload) => api.post('/auth/google/verify-otp', payload).then(res => res.data);
+export const requestEmailOtp = (payload) => api.post('/auth/email/send-otp', payload).then(res => res.data);
+export const verifyEmailOtp = (payload) => api.post('/auth/email/verify-otp', payload).then(res => res.data);
+export const requestPhoneOtp = (payload) => api.post('/auth/phone/send-otp', payload).then(res => res.data);
+export const verifyPhoneOtp = (payload) => api.post('/auth/phone/verify-otp', payload).then(res => res.data);
 export const checkAuthSession = (token) => api.get('/auth/me', {
   headers: { Authorization: `Bearer ${token}` }
 }).then(res => res.data);

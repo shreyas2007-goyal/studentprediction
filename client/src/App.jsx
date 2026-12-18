@@ -91,10 +91,30 @@ export default function App() {
   };
 
   useEffect(() => {
-    const onExpired = () => setCurrentUser(null);
+    const onExpired = () => {
+      setCurrentUser(null);
+      setActiveTab('dashboard');
+    };
     window.addEventListener('sp-auth-expired', onExpired);
     return () => window.removeEventListener('sp-auth-expired', onExpired);
   }, []);
+
+  // Strict unauthenticated lock: lock every URL path/hash/history navigation back to Login Page until signed in
+  useEffect(() => {
+    if (!authChecked || currentUser) return;
+    const enforceLoginUrl = () => {
+      if (window.location.pathname !== '/' || window.location.search || window.location.hash) {
+        window.history.replaceState(null, '', '/');
+      }
+    };
+    enforceLoginUrl();
+    window.addEventListener('popstate', enforceLoginUrl);
+    window.addEventListener('hashchange', enforceLoginUrl);
+    return () => {
+      window.removeEventListener('popstate', enforceLoginUrl);
+      window.removeEventListener('hashchange', enforceLoginUrl);
+    };
+  }, [authChecked, currentUser]);
 
   useEffect(() => {
     if (currentUser) {
@@ -110,6 +130,8 @@ export default function App() {
     localStorage.removeItem('campus_token');
     localStorage.removeItem('campus_user');
     setCurrentUser(null);
+    setActiveTab('dashboard');
+    window.history.replaceState(null, '', '/');
   };
 
   const handleDatasetSwitch = async (datasetId) => {

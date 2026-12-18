@@ -31,10 +31,20 @@ client = TestClient(vercel_api)
 ml_client = TestClient(ml_app)
 
 
-def _login_user(ident: str, pwd: str) -> str:
-    r = client.post("/api/auth/login", json={"identifier": ident, "password": pwd})
-    assert r.status_code == 200, r.text
-    return r.json()["token"]
+def _register_and_login() -> str:
+    ts = int(time.time() * 1000)
+    res = client.post(
+        "/api/auth/register",
+        json={
+            "user_id": f"sec_audit_{ts}",
+            "email": f"sec.audit.{ts}@university.edu",
+            "name": "Security Auditor",
+            "password": "StrongAuditPass#2026",
+            "department": "Analytics",
+        },
+    )
+    assert res.status_code in (200, 201), res.text
+    return res.json()["token"]
 
 
 # =====================================================================
@@ -72,8 +82,17 @@ def test_unauthenticated_endpoints_blocked():
     assert res_direct.status_code == 401, f"Direct ML backend /api/state allowed bypass ({res_direct.status_code})"
 
 
+def test_demo_account_completely_disabled():
+    for ident, pwd in [
+        ("demo_user", "Demo@1234"),
+        ("admin", "admin123"),
+    ]:
+        r = client.post("/api/auth/login", json={"identifier": ident, "password": pwd})
+        assert r.status_code == 401, f"Disabled default account {ident} still accepted!"
+
+
 def test_student_cannot_overwrite_global_oauth_config():
-    student_tok = _login_user("demo_user", "Demo@1234")
+    student_tok = _register_and_login()
     res = client.post(
         "/api/auth/google/config",
         headers={"Authorization": f"Bearer {student_tok}"},
@@ -147,15 +166,94 @@ def test_gmail_otp_delivery_never_exposes_code_and_blocks_tampering():
         assert r_replay.status_code == 401, "CRITICAL: Used OTP challenge token was replayed!"
 
 
+def test_auth_providers_and_any_email_otp_flow():
+    r_prov = client.get("/api/auth/providers")
+    assert r_prov.status_code == 200, r_prov.text
+    prov = r_prov.json()
+    assert prov["success"] is True
+    assert "emailOtpConfigured" in prov
+    assert "phoneOtpConfigured" in prov
+
+    captured = {}
+
+    def fake_send_otp(recipient_email: str, otp_code: str, recipient_name: str):
+        captured["email"] = recipient_email
+        captured["code"] = otp_code
+
+    uni_email = f"student.{int(time.time() * 1000)}@university.edu"
+    with patch("modules.auth_service._send_otp_email", side_effect=fake_send_otp):
+        r_req = client.post("/api/auth/email/send-otp", json={"email": uni_email, "name": "Uni Student"})
+        assert r_req.status_code == 200, r_req.text
+        data = r_req.json()
+        assert data["otp_required"] is True
+        assert captured["code"] not in r_req.text
+
+        chal = data["challenge_token"]
+        assert client.get("/api/ml/state", headers={"Authorization": f"Bearer {chal}"}).status_code == 401
+
+        r_ok = client.post("/api/auth/email/verify-otp", json={"challenge_token": chal, "otp": captured["code"]})
+        assert r_ok.status_code == 200, r_ok.text
+        assert r_ok.json().get("token")
+        assert client.post("/api/auth/email/verify-otp", json={"challenge_token": chal, "otp": captured["code"]}).status_code == 401
+
+
+def test_phone_otp_fails_closed_without_twilio_and_verifies_when_configured():
+    with patch.dict(
+        os.environ,
+        {
+            "TWILIO_ACCOUNT_SID": "",
+            "TWILIO_AUTH_TOKEN": "",
+            "TWILIO_FROM_NUMBER": "",
+            "TWILIO_VERIFY_SERVICE_SID": "",
+        },
+        clear=False,
+    ):
+        r_unconf = client.post("/api/auth/phone/send-otp", json={"phone": "+919876543210"})
+        assert r_unconf.status_code == 503
+
+    captured_sms = {}
+
+    def fake_sms(phone: str, otp_code: str):
+        captured_sms["phone"] = phone
+        captured_sms["code"] = otp_code
+
+    with (
+        patch.dict(
+            os.environ,
+            {
+                "TWILIO_ACCOUNT_SID": "AC00000000000000000000000000000000",
+                "TWILIO_AUTH_TOKEN": "fake_twilio_token",
+                "TWILIO_FROM_NUMBER": "+15005550006",
+            },
+            clear=False,
+        ),
+        patch("modules.auth_service._send_sms_otp", side_effect=fake_sms),
+    ):
+        r_req = client.post("/api/auth/phone/send-otp", json={"phone": "+919876543210", "name": "Phone User"})
+        assert r_req.status_code == 200, r_req.text
+        data = r_req.json()
+        assert captured_sms["code"] not in r_req.text
+
+        chal = data["challenge_token"]
+        assert client.get("/api/ml/state", headers={"Authorization": f"Bearer {chal}"}).status_code == 401
+
+        r_ok = client.post("/api/auth/phone/verify-otp", json={"challenge_token": chal, "otp": captured_sms["code"]})
+        assert r_ok.status_code == 200, r_ok.text
+        assert r_ok.json().get("token")
+        assert client.post("/api/auth/phone/verify-otp", json={"challenge_token": chal, "otp": captured_sms["code"]}).status_code == 401
+
+
 def test_secret_keys_not_leaked_in_auth_or_responses():
-    with patch.dict(os.environ, {"AUTH_SECRET": "SUPER_SECRET_SENTINEL_998877", "SMTP_PASS": "SMTP_SECRET_KEY_1122"}, clear=False):
-        tok = _login_user("demo_user", "Demo@1234")
+    with patch.dict(os.environ, {"AUTH_SECRET": "SUPER_SECRET_SENTINEL_998877", "SMTP_PASS": "SMTP_SECRET_KEY_1122", "TWILIO_AUTH_TOKEN": "TWILIO_SECRET_3344"}, clear=False):
+        tok = _register_and_login()
         r_me = client.get("/api/auth/me", headers={"Authorization": f"Bearer {tok}"})
         r_cfg = client.get("/api/auth/google/config")
+        r_prov = client.get("/api/auth/providers")
         r_st = client.get("/api/ml/state", headers={"Authorization": f"Bearer {tok}", "X-Workspace-Id": "ws_sec_audit"})
-        combined = r_me.text + r_cfg.text + r_st.text
+        combined = r_me.text + r_cfg.text + r_prov.text + r_st.text
         assert "SUPER_SECRET_SENTINEL_998877" not in combined
         assert "SMTP_SECRET_KEY_1122" not in combined
+        assert "TWILIO_SECRET_3344" not in combined
         assert "passwordHash" not in combined
 
 
@@ -258,7 +356,7 @@ def test_csv_formula_injection_sanitized_preserving_negative_numbers():
 
 
 def test_authenticated_upload_endpoint_blocks_malware_http_400():
-    tok = _login_user("demo_user", "Demo@1234")
+    tok = _register_and_login()
     res = client.post(
         "/api/ml/dataset/upload",
         headers={"Authorization": f"Bearer {tok}", "X-Workspace-Id": "ws_sec_upload"},
