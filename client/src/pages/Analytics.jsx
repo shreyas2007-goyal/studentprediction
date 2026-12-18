@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { LineChart, TrendingUp, Grid, ScatterChart, BarChart3 } from 'lucide-react';
 import { getMLEda } from '../services/api';
 import ChartExportButtons from '../components/ChartExportButtons';
+import SeabornGalleryCard from '../components/SeabornGalleryCard';
 
 export default function Analytics({ mlState }) {
   const activeDataset = mlState?.active_dataset_name || 'Mathematics';
@@ -358,6 +359,13 @@ export default function Analytics({ mlState }) {
           </div>
         </div>
       </div>
+
+      {/* ROW 4: Python Seaborn Statistical Visualizations */}
+      <SeabornGalleryCard
+        mlState={mlState}
+        title="Seaborn Statistical Gallery"
+        defaultChart="seaborn_violin_swarm"
+      />
     </div>
   );
 }

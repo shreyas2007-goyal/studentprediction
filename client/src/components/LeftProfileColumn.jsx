@@ -15,6 +15,8 @@ import {
   Cpu,
   Image
 } from 'lucide-react';
+import StudentAvatar from './StudentAvatar';
+import { resolveStudentProfile } from '../utils/studentProfile';
 
 export default function LeftProfileColumn({
   activeTab,
@@ -43,31 +45,19 @@ export default function LeftProfileColumn({
     { id: 'history', label: 'Prediction Log', icon: History, count: stats?.totalPredictions },
   ];
 
-  // Active Inspected Record Details
+  // Active Inspected Record Details (picked from dataset columns or deterministic gender-matched profile)
   const rec = selectedRecord || {};
-  const recIndex = recordsList.indexOf(rec) >= 0 ? recordsList.indexOf(rec) : 0;
-  const rawName = rec.name || rec.Student_Name;
-  const rawId = rec.student_id || rec.Student_ID;
-  const displayName = rawName ? rawName : `Record #${recIndex + 1}`;
-
-  const displayId = rawId
-    ? rawId
-    : `${isBuiltin ? (datasetName === 'Portuguese' ? 'POR' : 'MAT') : 'REC'}-${String(recIndex + 1).padStart(4, '0')}`;
-
-  const displaySubtitle = isBuiltin
-    ? (rec.school === 'MS' ? 'Mousinho da Silveira' : 'Gabriel Pereira School')
-    : rec.Academic_Year
-    ? `Year ${rec.Academic_Year} · Sem ${rec.Current_Semester || 1} (${rec.Section || 'A'})`
-    : `${datasetName} (${mlState?.columns_list?.length || 0} columns)`;
+  const listIdx = recordsList.indexOf(rec);
+  const recIndex = listIdx >= 0 ? listIdx : (typeof rec._rowIdx === 'number' ? rec._rowIdx : 0);
+  const profile = resolveStudentProfile(rec, recIndex, mlState);
+  const displayName = profile.displayName;
+  const displayId = profile.refId;
+  const displaySubtitle = profile.subtitle;
 
   const targetVal = rec[targetCol] ?? mlState?.avg_grade ?? '--';
   const isPositive = mlState?.target_type === 'categorical'
     ? String(targetVal) === String(mlState?.positive_label)
     : Number(targetVal) >= Number(mlState?.cutoff ?? 10);
-
-  const initials = rawName
-    ? String(rawName).split(/[\s_]+/).map(w => w[0]).join('').slice(0, 2).toUpperCase()
-    : `R${recIndex + 1}`;
 
   // Compute record rank inside loaded slice or dataset
   const numericVals = recordsList
@@ -95,9 +85,13 @@ export default function LeftProfileColumn({
         </div>
 
         <div className="px-5 pb-5 -mt-10 relative flex flex-col items-center text-center">
-          <div className="w-20 h-20 rounded-full border-4 border-white shadow-md bg-gradient-to-br from-[#FDE6DE] to-[#E8EBFC] flex items-center justify-center text-xl font-extrabold text-[#4A5EE5]">
-            {initials}
-          </div>
+          <StudentAvatar
+            gender={profile.gender}
+            seed={profile.seed}
+            isPositive={isPositive}
+            size="lg"
+            showStatusDot
+          />
 
           <h3 className="mt-3 text-base font-bold text-[#1D2433] tracking-tight truncate max-w-full">
             {displayName}
@@ -114,7 +108,7 @@ export default function LeftProfileColumn({
           {recordsList.length > 0 && (
             <div className="mt-3 w-full">
               <select
-                aria-label="Inspect Record"
+                aria-label="Inspect Student Profile"
                 value={recordsList.indexOf(rec) >= 0 ? recordsList.indexOf(rec) : 0}
                 onChange={(e) => {
                   const item = recordsList[Number(e.target.value)];
@@ -123,14 +117,10 @@ export default function LeftProfileColumn({
                 className="w-full px-2.5 py-1.5 rounded-lg bg-[#F5F7FB] border border-[#E5EAF3] text-[11px] font-semibold text-[#4A5EE5] focus:outline-none focus:border-[#5267F2] cursor-pointer"
               >
                 {recordsList.slice(0, 40).map((row, idx) => {
-                  const rowName = row.name || row.Student_Name;
-                  const rowId = row.student_id || row.Student_ID || `#${idx + 1}`;
-                  const rowLabel = rowName
-                    ? `${rowId} — ${rowName}`
-                    : `Record #${idx + 1} (${targetCol}: ${row[targetCol] ?? '--'})`;
+                  const rowProf = resolveStudentProfile(row, idx, mlState);
                   return (
                     <option key={idx} value={idx}>
-                      Inspect: {rowLabel}
+                      {rowProf.refId} — {rowProf.displayName} ({targetCol}: {row[targetCol] ?? '--'})
                     </option>
                   );
                 })}

@@ -2,14 +2,19 @@ import React, { useState, useEffect } from 'react';
 import { Image, Download, RefreshCw, Sparkles, CheckCircle2 } from 'lucide-react';
 import { generateChartImageApi, downloadFileWithWorkspace } from '../services/api';
 import { triggerDownload } from '../utils/imageExport';
+import { resolveStudentProfile } from '../utils/studentProfile';
 
 const CHART_TEMPLATES = [
   { id: 'summary_poster', label: '4-Panel Chart Summary', desc: 'Distribution, OLS Scatter, Group Bars & Correlations' },
-  { id: 'score_distribution', label: 'Target Distribution', desc: 'Histogram with density curve & cutoff' },
+  { id: 'seaborn_violin_swarm', label: 'Seaborn Violin + Swarm', desc: 'Quartile density violins overlaid with student scatter points' },
+  { id: 'seaborn_kde_split', label: 'Seaborn Pass vs At-Risk KDE', desc: 'Probability density curves & rug ticks by outcome class' },
+  { id: 'seaborn_joint_reg', label: 'Seaborn Marginal Reg + CI', desc: 'Scatter regression fit, 95% confidence band & marginal KDEs' },
+  { id: 'seaborn_pairplot_grid', label: 'Seaborn Multi-Feature Pair Grid', desc: 'Pairwise scatter fits, KDE diagonals & correlation tiles' },
+  { id: 'score_distribution', label: 'Target Distribution', desc: 'Seaborn histogram with KDE curve & cutoff marker' },
   { id: 'scatter_trend', label: 'Scatter Plot + OLS Fit', desc: 'Numeric feature vs Target regression' },
-  { id: 'correlation_heatmap', label: 'Correlation Heatmap', desc: 'Pearson correlation matrix grid' },
-  { id: 'categorical_breakdown', label: 'Group Boxplot Comparison', desc: 'Distribution segmented by category' },
-  { id: 'student_scorecard', label: 'Record Scorecard', desc: 'Row metrics vs dataset mean percentiles' },
+  { id: 'correlation_heatmap', label: 'Correlation Heatmap', desc: 'Seaborn annotated Pearson correlation matrix grid' },
+  { id: 'categorical_breakdown', label: 'Group Boxplot Comparison', desc: 'Seaborn distribution segmented by category' },
+  { id: 'student_scorecard', label: 'Student Profile Scorecard', desc: 'Profile metrics vs dataset mean percentiles' },
 ];
 
 export default function ImageStudio({ mlState, recordsList = [] }) {
@@ -217,11 +222,14 @@ export default function ImageStudio({ mlState, recordsList = [] }) {
               onChange={(e) => setRecordIndex(Number(e.target.value))}
               className="px-3 py-1.5 rounded-xl bg-[#F7F9FC] border border-[#E5EAF3] font-semibold text-[#1D2433]"
             >
-              {recordsList.slice(0, 40).map((r, i) => (
-                <option key={i} value={i}>
-                  #{i + 1} · {r.Student_Name || r.Student_ID || r.name || `Row ${i + 1}`} ({targetCol}: {r[targetCol] ?? '--'})
-                </option>
-              ))}
+              {recordsList.slice(0, 40).map((r, i) => {
+                const prof = resolveStudentProfile(r, i, mlState);
+                return (
+                  <option key={i} value={i}>
+                    #{i + 1} · {prof.displayName} ({prof.refId} · {targetCol}: {r[targetCol] ?? '--'})
+                  </option>
+                );
+              })}
             </select>
           </div>
         )}

@@ -257,7 +257,7 @@ def verify_google_credentials(id_token: Optional[str] = None, access_token: Opti
 
 def authenticate_google_sandbox(email: str, name: str) -> Dict[str, Any]:
     clean_email = email.strip().lower()
-    clean_name = name.strip() or "Google User"
+    clean_name = name.strip() or clean_email.split("@")[0].replace(".", " ").title() or "Google User"
     slug = re.sub(r"[^a-z0-9]", "", clean_email.split("@")[0])[:12] or "user"
     users = _load_users()
     existing = next((u for u in users.values() if u.get("email", "").lower() == clean_email), None)
@@ -274,5 +274,8 @@ def authenticate_google_sandbox(email: str, name: str) -> Dict[str, Any]:
             "passwordHash": "",
         }
         users[uid] = existing
+        _save_users(users)
+    elif name.strip() and existing.get("name") != clean_name:
+        existing["name"] = clean_name
         _save_users(users)
     return build_session_response(existing, extra={"sandbox": True})

@@ -187,6 +187,7 @@ export default function App() {
                 onDatasetSwitch={handleDatasetSwitch}
                 onQuickUpload={handleQuickUpload}
                 selectedRecord={selectedRecord}
+                recordsList={recordsList}
                 mlState={mlState}
                 setActiveTab={setActiveTab}
               />

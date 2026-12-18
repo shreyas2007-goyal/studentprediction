@@ -7,6 +7,8 @@ import {
   UserCheck
 } from 'lucide-react';
 import { getDatasetRecords } from '../services/api';
+import StudentAvatar from '../components/StudentAvatar';
+import { resolveStudentProfile } from '../utils/studentProfile';
 
 export default function Students({ mlState, onSelectRecordForProfile }) {
   const [records, setRecords] = useState([]);
@@ -84,6 +86,7 @@ export default function Students({ mlState, onSelectRecordForProfile }) {
               <thead className="bg-[#FCEEEB] text-[#1D2433] font-bold">
                 <tr>
                   <th className="py-3 px-3">#</th>
+                  <th className="py-3 px-3">Student Profile</th>
                   {visibleCols.map(c => (
                     <th key={c} className={`py-3 px-3 ${c === targetCol ? 'text-[#5267F2]' : ''}`}>
                       {c}
@@ -95,36 +98,59 @@ export default function Students({ mlState, onSelectRecordForProfile }) {
               <tbody className="divide-y divide-[#F1F4F9] text-[#525E75] bg-white">
                 {loading ? (
                   <tr>
-                    <td colSpan={visibleCols.length + 2} className="py-12 text-center text-[#8A94A6]">
+                    <td colSpan={visibleCols.length + 3} className="py-12 text-center text-[#8A94A6]">
                       Loading dataset records...
                     </td>
                   </tr>
                 ) : records.length === 0 ? (
                   <tr>
-                    <td colSpan={visibleCols.length + 2} className="py-12 text-center text-[#8A94A6]">
+                    <td colSpan={visibleCols.length + 3} className="py-12 text-center text-[#8A94A6]">
                       No matching records found.
                     </td>
                   </tr>
                 ) : (
-                  records.map((row, idx) => (
-                    <tr key={idx} className="hover:bg-[#F7F9FC] transition-colors">
-                      <td className="py-2.5 px-3 font-mono text-[#8A94A6]">{(page - 1) * limit + idx + 1}</td>
-                      {visibleCols.map(c => (
-                        <td key={c} className={`py-2.5 px-3 tabular-nums ${c === targetCol ? 'font-extrabold text-[#1D2433]' : ''}`}>
-                          {String(row[c] ?? '')}
+                  records.map((row, idx) => {
+                    const globalIdx = (page - 1) * limit + idx;
+                    const prof = resolveStudentProfile(row, globalIdx, mlState);
+                    const tVal = row[targetCol];
+                    const isPos = mlState?.target_type === 'categorical'
+                      ? String(tVal) === String(mlState?.positive_label)
+                      : Number(tVal) >= Number(mlState?.cutoff ?? 10);
+                    return (
+                      <tr key={idx} className="hover:bg-[#F7F9FC] transition-colors">
+                        <td className="py-2.5 px-3 font-mono text-[#8A94A6]">{globalIdx + 1}</td>
+                        <td className="py-2 px-3">
+                          <div className="flex items-center gap-2 min-w-[140px]">
+                            <StudentAvatar
+                              gender={prof.gender}
+                              seed={prof.seed}
+                              isPositive={isPos}
+                              size="sm"
+                              showStatusDot={false}
+                            />
+                            <div className="min-w-0">
+                              <p className="font-bold text-[#1D2433] text-[11px] truncate">{prof.displayName}</p>
+                              <p className="text-[10px] text-[#8A94A6] truncate">{prof.refId}</p>
+                            </div>
+                          </div>
                         </td>
-                      ))}
-                      <td className="py-2.5 px-3 text-right">
-                        <button
-                          onClick={() => onSelectRecordForProfile && onSelectRecordForProfile(row)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#EEF0FE] hover:bg-[#5267F2] text-[#5267F2] hover:text-white font-bold text-[11px] transition-all"
-                        >
-                          <UserCheck className="w-3 h-3" />
-                          Inspect
-                        </button>
-                      </td>
-                    </tr>
-                  ))
+                        {visibleCols.map(c => (
+                          <td key={c} className={`py-2.5 px-3 tabular-nums ${c === targetCol ? 'font-extrabold text-[#1D2433]' : ''}`}>
+                            {String(row[c] ?? '')}
+                          </td>
+                        ))}
+                        <td className="py-2.5 px-3 text-right">
+                          <button
+                            onClick={() => onSelectRecordForProfile && onSelectRecordForProfile({ ...row, _rowIdx: globalIdx })}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#EEF0FE] hover:bg-[#5267F2] text-[#5267F2] hover:text-white font-bold text-[11px] transition-all"
+                          >
+                            <UserCheck className="w-3 h-3" />
+                            Inspect
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>

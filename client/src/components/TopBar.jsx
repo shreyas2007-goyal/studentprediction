@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Code2, ArrowLeft, ArrowRight, FolderPlus, LogOut, Shuffle, Upload } from 'lucide-react';
 import { ProgressCircleMini } from './Charts';
+import BrandLogo from './BrandLogo';
 
 const WORKFLOW_ORDER = [
   { id: 'dashboard', label: 'Dashboard Overview' },
@@ -56,9 +57,12 @@ export default function TopBar({
 
   return (
     <header className="sa-card px-5 py-3.5 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-      <div>
-        <p className="text-xs font-semibold text-[#8A94A6]">Student Performance Analytics</p>
-        <h1 className="text-xl font-extrabold text-[#1D2433] tracking-tight">{pageTitle}</h1>
+      <div className="flex items-center gap-3">
+        <BrandLogo size="md" showSubtitle={false} className="hidden sm:inline-flex" />
+        <div className="sm:border-l sm:border-[#EDF1F7] sm:pl-3">
+          <p className="text-[11px] font-semibold text-[#8A94A6]">Student Performance Analytics</p>
+          <h1 className="text-xl font-extrabold text-[#1D2433] tracking-tight">{pageTitle}</h1>
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-3">

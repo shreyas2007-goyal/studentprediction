@@ -8,12 +8,15 @@ import {
 } from '../components/Charts';
 import { getDashboardSummary } from '../services/api';
 import { exportElementAsImage } from '../utils/imageExport';
+import { resolveStudentProfile } from '../utils/studentProfile';
+import SeabornGalleryCard from '../components/SeabornGalleryCard';
 
 export default function Dashboard({
   activeDatasetId,
   onDatasetSwitch,
   onQuickUpload,
   selectedRecord,
+  recordsList = [],
   mlState,
   setActiveTab
 }) {
@@ -161,7 +164,9 @@ export default function Dashboard({
   }));
 
   const periodCols = summary?.period_difficulty_columns || [];
-  const recLabel = rec.Student_Name || rec.name || rec.Student_ID || 'Selected Row';
+  const listRecIndex = recordsList.indexOf(rec);
+  const recIndex = listRecIndex >= 0 ? listRecIndex : (typeof rec._rowIdx === 'number' ? rec._rowIdx : 0);
+  const recLabel = resolveStudentProfile(rec, recIndex, mlState).displayName;
 
   return (
     <div ref={dashboardRef} className="space-y-5">
@@ -396,6 +401,13 @@ export default function Dashboard({
           </div>
         </div>
       )}
+
+      {/* ROW 5: Interactive Seaborn Statistical Gallery */}
+      <SeabornGalleryCard
+        mlState={mlState}
+        title="Seaborn Statistical Visualizations"
+        defaultChart="seaborn_violin_swarm"
+      />
     </div>
   );
 }

@@ -5,14 +5,15 @@ import {
   Eye,
   EyeOff,
   LogIn,
-  BarChart3,
   AlertCircle,
   UserPlus,
   Sparkles,
   KeyRound,
   Settings,
+  Mail,
   X
 } from 'lucide-react';
+import BrandLogo from '../components/BrandLogo';
 import {
   loginAccount,
   registerAccount,
@@ -67,6 +68,18 @@ function loadGoogleGsiScript() {
   });
 }
 
+const SAVED_GMAIL_KEY = 'sp_saved_gmail_accounts';
+
+function loadSavedGmails() {
+  try {
+    const raw = localStorage.getItem(SAVED_GMAIL_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
 export default function LoginPage({ onLoginSuccess }) {
   const [mode, setMode] = useState('login'); // 'login' | 'register'
   const [identifier, setIdentifier] = useState('');
@@ -78,12 +91,13 @@ export default function LoginPage({ onLoginSuccess }) {
   const [regEmail, setRegEmail] = useState('');
   const [regDept, setRegDept] = useState('Analytics');
 
-  // Google Auth state
+  // Google Auth & Saved Gmail state
   const [googleCfg, setGoogleCfg] = useState({ configured: false, clientId: null });
+  const [savedGmails, setSavedGmails] = useState(() => loadSavedGmails());
   const [showGoogleModal, setShowGoogleModal] = useState(false);
   const [googleModalTab, setGoogleModalTab] = useState('sandbox'); // 'sandbox' | 'setup'
-  const [sandboxName, setSandboxName] = useState('Alex Rivera');
-  const [sandboxEmail, setSandboxEmail] = useState('alex.student@gmail.com');
+  const [sandboxName, setSandboxName] = useState('');
+  const [sandboxEmail, setSandboxEmail] = useState('');
   const [clientIdInput, setClientIdInput] = useState('');
   const [googleStatusMsg, setGoogleStatusMsg] = useState('');
 
@@ -104,8 +118,38 @@ export default function LoginPage({ onLoginSuccess }) {
       .catch(() => {});
   }, []);
 
+  const rememberGmailAccount = (user) => {
+    if (!user?.email) return;
+    const entry = {
+      email: String(user.email).toLowerCase(),
+      name: user.name || String(user.email).split('@')[0],
+      avatar: user.avatar || null,
+      lastUsedAt: Date.now()
+    };
+    const next = [entry, ...loadSavedGmails().filter(a => a.email !== entry.email)].slice(0, 5);
+    setSavedGmails(next);
+    try {
+      localStorage.setItem(SAVED_GMAIL_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  const removeSavedGmail = (emailToRemove) => {
+    const next = savedGmails.filter(a => a.email !== emailToRemove);
+    setSavedGmails(next);
+    try {
+      localStorage.setItem(SAVED_GMAIL_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  };
+
   const persistSession = (res) => {
     if (res?.success) {
+      if (res.user?.authProvider === 'google' || res.user?.email?.endsWith('@gmail.com')) {
+        rememberGmailAccount(res.user);
+      }
       localStorage.setItem('campus_token', res.token);
       localStorage.setItem('campus_user', JSON.stringify(res.user));
       onLoginSuccess(res.user, res.token);
@@ -146,14 +190,8 @@ export default function LoginPage({ onLoginSuccess }) {
     }
   };
 
-  const handleGoogleSignInClick = async () => {
+  const triggerLiveGoogleOAuth = async (loginHint = null) => {
     setErrorMsg('');
-    if (!googleCfg.configured || !googleCfg.clientId) {
-      setGoogleModalTab('sandbox');
-      setShowGoogleModal(true);
-      return;
-    }
-
     setGoogleBusy(true);
     try {
       const g = await loadGoogleGsiScript();
@@ -179,10 +217,44 @@ export default function LoginPage({ onLoginSuccess }) {
           }
         }
       });
-      tokenClient.requestAccessToken({ prompt: 'select_account' });
+      tokenClient.requestAccessToken({
+        prompt: 'select_account',
+        ...(loginHint ? { hint: loginHint } : {})
+      });
     } catch (err) {
       setGoogleBusy(false);
       setErrorMsg(err.message || 'Could not initialize Google OAuth.');
+    }
+  };
+
+  const handleGoogleSignInClick = async () => {
+    setErrorMsg('');
+    if (!googleCfg.configured || !googleCfg.clientId) {
+      setGoogleModalTab('sandbox');
+      setShowGoogleModal(true);
+      return;
+    }
+    await triggerLiveGoogleOAuth();
+  };
+
+  const handleQuickSavedGmailLogin = async (acct) => {
+    setErrorMsg('');
+    if (googleCfg.configured && googleCfg.clientId) {
+      await triggerLiveGoogleOAuth(acct.email);
+      return;
+    }
+    setGoogleBusy(true);
+    try {
+      const res = await loginWithGoogleSandbox({
+        email: acct.email,
+        name: acct.name
+      });
+      setShowGoogleModal(false);
+      persistSession(res);
+    } catch (err) {
+      setErrorMsg(err.response?.data?.error || err.message || 'Gmail sign-in failed.');
+    } finally {
+      setGoogleBusy(false);
     }
   };
 
@@ -231,18 +303,10 @@ export default function LoginPage({ onLoginSuccess }) {
       <div className="absolute top-1/3 left-1/2 -translate-x-1/2 w-[360px] h-[360px] rounded-full bg-[#38BDF8]/15 blur-[110px] pointer-events-none"></div>
 
       <div className="relative z-10 max-w-[1280px] w-full mx-auto px-5 sm:px-8 pt-6 pb-8 flex-1 flex flex-col justify-between">
-        {/* Top-Left Minimal Portal Badge */}
+        {/* Top-Left Portal Brand Logo */}
         <div className="flex items-center justify-between">
-          <div className="backdrop-blur-xl bg-white/[0.07] border border-white/15 rounded-xl px-4 py-2.5 shadow-lg text-white flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#5267F2] to-[#8574F7] flex items-center justify-center shadow-sm">
-              <BarChart3 className="w-4 h-4 text-white" />
-            </div>
-            <div>
-              <p className="text-[10px] font-bold uppercase tracking-widest text-blue-200/80">
-                PORTAL
-              </p>
-              <p className="text-xs font-bold text-white leading-tight">Analytics Portal</p>
-            </div>
+          <div className="backdrop-blur-xl bg-white/[0.07] border border-white/15 rounded-xl px-4 py-2 shadow-lg">
+            <BrandLogo size="md" variant="dark" showSubtitle />
           </div>
 
           <button
@@ -269,9 +333,12 @@ export default function LoginPage({ onLoginSuccess }) {
               WebkitBackdropFilter: 'blur(24px)'
             }}
           >
-            <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-widest text-slate-300/85 mb-1">
-              <Lock className="w-3 h-3 text-slate-300" />
-              PORTAL ACCESS
+            <div className="flex items-center justify-between mb-3 pb-3 border-b border-white/10">
+              <BrandLogo size="lg" variant="dark" showSubtitle />
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.08] border border-white/15 text-[9px] font-bold uppercase tracking-widest text-slate-200">
+                <Lock className="w-2.5 h-2.5 text-blue-300" />
+                Portal
+              </span>
             </div>
             <h1 className="text-2xl font-bold tracking-tight text-white">
               {mode === 'login' ? 'Welcome back' : 'Create account'}
@@ -398,12 +465,53 @@ export default function LoginPage({ onLoginSuccess }) {
               </button>
             </form>
 
-            {/* Google Auth Sign-In */}
+            {/* Google Auth & Remembered Gmail Accounts */}
             <div className="my-4 flex items-center gap-3 text-[10px] font-bold uppercase tracking-wider text-slate-400">
               <div className="h-px flex-1 bg-white/10"></div>
-              <span>OR</span>
+              <span>OR CONTINUE WITH GOOGLE</span>
               <div className="h-px flex-1 bg-white/10"></div>
             </div>
+
+            {savedGmails.length > 0 && (
+              <div className="mb-2.5 space-y-1.5">
+                {savedGmails.map((acct) => (
+                  <div
+                    key={acct.email}
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/[0.1] hover:bg-white/[0.16] border border-white/20 transition-colors"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleQuickSavedGmailLogin(acct)}
+                      disabled={googleBusy}
+                      className="flex-1 flex items-center gap-2.5 text-left min-w-0"
+                    >
+                      <div className="w-7 h-7 rounded-full bg-white text-[#5267F2] font-bold text-xs flex items-center justify-center flex-shrink-0 overflow-hidden">
+                        {acct.avatar ? (
+                          <img src={acct.avatar} alt={acct.name} className="w-full h-full object-cover" />
+                        ) : (
+                          String(acct.name || acct.email || 'G')[0].toUpperCase()
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-white truncate">Continue as {acct.name}</p>
+                        <p className="text-[10px] text-blue-200/85 truncate">{acct.email}</p>
+                      </div>
+                    </button>
+                    <div className="flex items-center gap-1.5 flex-shrink-0">
+                      <GoogleLogo className="w-3.5 h-3.5" />
+                      <button
+                        type="button"
+                        onClick={() => removeSavedGmail(acct.email)}
+                        className="p-1 text-slate-300/70 hover:text-rose-300 transition-colors"
+                        title="Remove saved Gmail"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
 
             <button
               type="button"
@@ -412,7 +520,13 @@ export default function LoginPage({ onLoginSuccess }) {
               className="w-full py-2.5 px-4 rounded-xl bg-white/95 hover:bg-white text-[#1D2433] font-bold text-xs sm:text-sm shadow-md flex items-center justify-center gap-2.5 transition-all disabled:opacity-60"
             >
               <GoogleLogo className="w-4 h-4" />
-              <span>{googleBusy ? 'Connecting Google...' : 'Continue with Google'}</span>
+              <span>
+                {googleBusy
+                  ? 'Connecting Google...'
+                  : savedGmails.length > 0
+                  ? 'Sign in with another Gmail'
+                  : 'Continue with Google (Gmail)'}
+              </span>
             </button>
 
             {/* Footer Controls */}
@@ -467,9 +581,9 @@ export default function LoginPage({ onLoginSuccess }) {
                   <GoogleLogo className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold">Google Authentication</h3>
+                  <h3 className="text-sm font-bold">Google Gmail Sign-In</h3>
                   <p className="text-[11px] text-slate-300/80">
-                    {googleCfg.configured ? 'Live Google OAuth Configured' : 'Local Dev Sandbox / OAuth Setup'}
+                    {googleCfg.configured ? 'Live Google OAuth Active' : 'Sign in with your Gmail or configure OAuth'}
                   </p>
                 </div>
               </div>
@@ -486,7 +600,7 @@ export default function LoginPage({ onLoginSuccess }) {
                   googleModalTab === 'sandbox' ? 'bg-[#5267F2] text-white' : 'text-slate-300 hover:text-white'
                 }`}
               >
-                Local Test Sign-In
+                Gmail Sign-In
               </button>
               <button
                 type="button"
@@ -500,44 +614,71 @@ export default function LoginPage({ onLoginSuccess }) {
             </div>
 
             {googleModalTab === 'sandbox' ? (
-              <form onSubmit={handleSandboxGoogleSubmit} className="space-y-3 text-xs">
-                <p className="text-[11px] text-slate-300 leading-relaxed">
-                  No Google Cloud Client ID is set yet. Choose or customize a test Google profile to enter immediately:
-                </p>
-                <div className="rounded-xl bg-[#0c1425]/70 border border-white/15 px-3.5 py-2">
-                  <label className="block text-[10px] font-semibold text-slate-300/80">Google Profile Name</label>
-                  <input
-                    type="text"
-                    required
-                    value={sandboxName}
-                    onChange={(e) => setSandboxName(e.target.value)}
-                    className="w-full bg-transparent text-sm text-white focus:outline-none py-0.5"
-                  />
-                </div>
-                <div className="rounded-xl bg-[#0c1425]/70 border border-white/15 px-3.5 py-2">
-                  <label className="block text-[10px] font-semibold text-slate-300/80">Google Email</label>
-                  <input
-                    type="email"
-                    required
-                    value={sandboxEmail}
-                    onChange={(e) => setSandboxEmail(e.target.value)}
-                    className="w-full bg-transparent text-sm text-white focus:outline-none py-0.5"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={googleBusy}
-                  className="w-full py-2.5 rounded-xl bg-white text-[#1D2433] font-bold hover:bg-slate-100 flex items-center justify-center gap-2"
-                >
-                  <GoogleLogo className="w-4 h-4" />
-                  <span>{googleBusy ? 'Signing in...' : 'Sign in with Test Google Profile'}</span>
-                </button>
-              </form>
+              <div className="space-y-3 text-xs">
+                {savedGmails.length > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-blue-200/80">
+                      Signed-in Gmail Accounts
+                    </p>
+                    {savedGmails.map((acct) => (
+                      <button
+                        key={acct.email}
+                        type="button"
+                        onClick={() => handleQuickSavedGmailLogin(acct)}
+                        disabled={googleBusy}
+                        className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/15 text-left transition-colors"
+                      >
+                        <span className="truncate">
+                          <strong className="text-white">{acct.name}</strong>{' '}
+                          <span className="text-slate-300">({acct.email})</span>
+                        </span>
+                        <GoogleLogo className="w-3.5 h-3.5 flex-shrink-0" />
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <form onSubmit={handleSandboxGoogleSubmit} className="space-y-3">
+                  <div className="rounded-xl bg-[#0c1425]/70 border border-white/15 px-3.5 py-2">
+                    <label className="block text-[10px] font-semibold text-slate-300/80">Display Name</label>
+                    <input
+                      type="text"
+                      required
+                      value={sandboxName}
+                      onChange={(e) => setSandboxName(e.target.value)}
+                      placeholder="Enter your name"
+                      className="w-full bg-transparent text-sm text-white placeholder-slate-400/50 focus:outline-none py-0.5"
+                    />
+                  </div>
+                  <div className="rounded-xl bg-[#0c1425]/70 border border-white/15 px-3.5 py-2">
+                    <label className="block text-[10px] font-semibold text-slate-300/80">Google Gmail Address</label>
+                    <div className="flex items-center gap-2">
+                      <Mail className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
+                      <input
+                        type="email"
+                        required
+                        value={sandboxEmail}
+                        onChange={(e) => setSandboxEmail(e.target.value)}
+                        placeholder="yourname@gmail.com"
+                        className="w-full bg-transparent text-sm text-white placeholder-slate-400/50 focus:outline-none py-0.5"
+                      />
+                    </div>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={googleBusy}
+                    className="w-full py-2.5 rounded-xl bg-white text-[#1D2433] font-bold hover:bg-slate-100 flex items-center justify-center gap-2"
+                  >
+                    <GoogleLogo className="w-4 h-4" />
+                    <span>{googleBusy ? 'Signing in...' : 'Continue with Gmail'}</span>
+                  </button>
+                </form>
+              </div>
             ) : (
               <form onSubmit={handleSaveClientId} className="space-y-3 text-xs">
                 <p className="text-[11px] text-slate-300 leading-relaxed">
                   Paste your Google Cloud Web OAuth Client ID (with Authorized JavaScript origin{' '}
-                  <code className="text-blue-200">http://localhost:3001</code>) to enable real Google Sign-In:
+                  <code className="text-blue-200">{typeof window !== 'undefined' ? window.location.origin : 'https://studentprediction-chi.vercel.app'}</code>) for native Google One-Tap OAuth:
                 </p>
                 <div className="rounded-xl bg-[#0c1425]/70 border border-white/15 px-3.5 py-2">
                   <label className="block text-[10px] font-semibold text-slate-300/80">Google OAuth Client ID</label>
