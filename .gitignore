@@ -25,3 +25,6 @@ student+performance.zip
 .vercel/
 
 
+
+.vercel
+.env*
