@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { getVisitorId, getSessionId, collectClientDeviceMeta } from './telemetry';
 
 // Generate or retrieve persistent browser workspace ID so public visitors never collide
 export function getWorkspaceId() {
@@ -94,10 +95,12 @@ const api = axios.create({
   }
 });
 
-// Attach workspace + active dataset + Bearer auth headers on every request
+// Attach workspace + active dataset + visitor/session telemetry + Bearer auth headers on every request
 api.interceptors.request.use((config) => {
   config.headers = config.headers || {};
   config.headers['X-Workspace-Id'] = getWorkspaceId();
+  config.headers['x-sp-visitor-id'] = getVisitorId();
+  config.headers['x-sp-session-id'] = getSessionId();
   if (activeDatasetMeta.id) config.headers['X-Dataset-Id'] = activeDatasetMeta.id;
   if (activeDatasetMeta.version) config.headers['X-Dataset-Version'] = activeDatasetMeta.version;
   try {
@@ -213,21 +216,39 @@ export async function downloadFileWithWorkspace(apiSubPath, filename) {
 export const getStats = () => api.get('/stats').then(res => res.data);
 export const getHealth = () => api.get('/health').then(res => res.data);
 
-export const loginAccount = (payload) => api.post('/auth/login', payload).then(res => res.data);
-export const registerAccount = (payload) => api.post('/auth/register', payload).then(res => res.data);
+function withClientMeta(payload) {
+  return {
+    ...(payload || {}),
+    visitor_id: getVisitorId(),
+    session_id: getSessionId(),
+    client_meta: collectClientDeviceMeta()
+  };
+}
+
+export const loginAccount = (payload) => api.post('/auth/login', withClientMeta(payload)).then(res => res.data);
+export const registerAccount = (payload) => api.post('/auth/register', withClientMeta(payload)).then(res => res.data);
 export const getAuthProviders = () => api.get('/auth/providers').then(res => res.data);
 export const getGoogleAuthConfig = () => api.get('/auth/google/config').then(res => res.data);
 export const saveGoogleAuthConfig = (clientId) => api.post('/auth/google/config', { clientId }).then(res => res.data);
-export const loginWithGoogleToken = (payload) => api.post('/auth/google', payload).then(res => res.data);
-export const requestGoogleOtp = (payload) => api.post('/auth/google/send-otp', payload).then(res => res.data);
-export const verifyGoogleOtp = (payload) => api.post('/auth/google/verify-otp', payload).then(res => res.data);
-export const requestEmailOtp = (payload) => api.post('/auth/email/send-otp', payload).then(res => res.data);
-export const verifyEmailOtp = (payload) => api.post('/auth/email/verify-otp', payload).then(res => res.data);
-export const requestPhoneOtp = (payload) => api.post('/auth/phone/send-otp', payload).then(res => res.data);
-export const verifyPhoneOtp = (payload) => api.post('/auth/phone/verify-otp', payload).then(res => res.data);
+export const loginWithGoogleToken = (payload) => api.post('/auth/google', withClientMeta(payload)).then(res => res.data);
+export const requestGoogleOtp = (payload) => api.post('/auth/google/send-otp', withClientMeta(payload)).then(res => res.data);
+export const verifyGoogleOtp = (payload) => api.post('/auth/google/verify-otp', withClientMeta(payload)).then(res => res.data);
+export const requestEmailOtp = (payload) => api.post('/auth/email/send-otp', withClientMeta(payload)).then(res => res.data);
+export const verifyEmailOtp = (payload) => api.post('/auth/email/verify-otp', withClientMeta(payload)).then(res => res.data);
+export const requestPhoneOtp = (payload) => api.post('/auth/phone/send-otp', withClientMeta(payload)).then(res => res.data);
+export const verifyPhoneOtp = (payload) => api.post('/auth/phone/verify-otp', withClientMeta(payload)).then(res => res.data);
 export const checkAuthSession = (token) => api.get('/auth/me', {
   headers: { Authorization: `Bearer ${token}` }
 }).then(res => res.data);
+
+// Owner Admin Visitor, Location, Device & Activity Telemetry
+export const getTelemetrySummary = (params) => api.get('/telemetry/summary', { params }).then(res => res.data);
+export const sendTelemetryDigestNow = (date) => api.post('/telemetry/send-digest', { date }).then(res => res.data);
+export const clearTelemetryLogs = (date) => api.delete('/telemetry/logs', { params: { date } }).then(res => res.data);
+export const downloadTelemetryCsv = (date) => downloadFileWithWorkspace(
+  `/api/telemetry/export${date ? `?date=${encodeURIComponent(date)}` : ''}`,
+  `visitor_activity_${date || 'today'}.csv`
+);
 
 // Students CRUD (built-in Document Store / fallback)
 export const getStudents = (params) => api.get('/students', { params }).then(res => res.data);

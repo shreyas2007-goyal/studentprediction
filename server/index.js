@@ -10,6 +10,7 @@ const studentRoutes = require('./routes/students');
 const predictionRoutes = require('./routes/predictions');
 const mlRoutes = require('./routes/ml');
 const authRoutes = require('./routes/auth');
+const telemetryRoutes = require('./routes/telemetry');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -51,6 +52,7 @@ app.get('/api/health', (req, res) => {
 
 // API Routes (Auth endpoints public as needed; data/ML routes strictly require valid Bearer JWT)
 app.use('/api/auth', authRoutes);
+app.use('/api/telemetry', telemetryRoutes);
 app.use('/api/stats', requireAuth, statsRoutes);
 app.use('/api/students', requireAuth, studentRoutes);
 app.use('/api/predictions', requireAuth, predictionRoutes);

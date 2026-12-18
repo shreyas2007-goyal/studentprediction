@@ -11,6 +11,18 @@ const { TOKEN_SECRET, verifySignedToken, requireAdmin } = require('../middleware
 const OAUTH_CONFIG_PATH = path.join(__dirname, '..', 'data', 'oauth_config.json');
 const UID_RE = /^[A-Za-z0-9_.-]{3,32}$/;
 const EMAIL_RE = /^[^\s@<>()[\]\\,;:\"]+@[^\s@<>()[\]\\,;:\"]+\.[A-Za-z]{2,}$/;
+const OWNER_EMAIL = (process.env.ADMIN_REPORT_EMAIL || process.env.SMTP_USER || 'hello2000goyal@gmail.com').trim().toLowerCase();
+
+function fireAuthTelemetry(req, payload, token = null) {
+  const fwdHeaders = {};
+  if (token) fwdHeaders.Authorization = `Bearer ${token}`;
+  if (req.headers['user-agent']) fwdHeaders['User-Agent'] = req.headers['user-agent'];
+  const realIp = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || req.ip;
+  if (realIp) fwdHeaders['X-Forwarded-For'] = String(realIp);
+  if (req.headers['x-sp-session-id']) fwdHeaders['x-sp-session-id'] = req.headers['x-sp-session-id'];
+  if (req.headers['x-sp-visitor-id']) fwdHeaders['x-sp-visitor-id'] = req.headers['x-sp-visitor-id'];
+  axios.post(`${PYTHON_URL}/api/telemetry/track`, payload, { headers: fwdHeaders, timeout: 3000 }).catch(() => {});
+}
 
 function getGoogleClientId() {
   if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_ID.trim()) {
@@ -179,10 +191,27 @@ router.post('/login', async (req, res) => {
     }
 
     if (!user || !user.passwordHash || !verifyPassword(cleanPwd, user.passwordHash)) {
+      fireAuthTelemetry(req, {
+        event_type: 'login_failed',
+        page_or_tab: 'login',
+        action_detail: `Failed password login for ${cleanId.slice(0, 64)}`,
+        session_id: req.body?.session_id,
+        visitor_id: req.body?.visitor_id,
+        client_meta: req.body?.client_meta
+      });
       return res.status(401).json({ success: false, error: 'Invalid credentials.' });
     }
 
-    res.json(formatSessionResponse(user));
+    const sessionRes = formatSessionResponse(user);
+    fireAuthTelemetry(req, {
+      event_type: 'login_success',
+      page_or_tab: 'login',
+      action_detail: 'Signed in with password',
+      session_id: req.body?.session_id,
+      visitor_id: req.body?.visitor_id,
+      client_meta: req.body?.client_meta
+    }, sessionRes.token);
+    res.json(sessionRes);
   } catch (err) {
     res.status(500).json({ success: false, error: 'Authentication failed.' });
   }
@@ -209,6 +238,9 @@ router.post('/register', async (req, res) => {
     if (cleanPwd.length < 6) {
       return res.status(400).json({ success: false, error: 'Password must be at least 6 characters.' });
     }
+    if (cleanEmail === OWNER_EMAIL) {
+      return res.status(400).json({ success: false, error: 'This owner email requires Email OTP or Google verification.' });
+    }
 
     const existingId = await User.findOne({ user_id: cleanId });
     if (existingId) {
@@ -229,16 +261,35 @@ router.post('/register', async (req, res) => {
       passwordHash: hashPassword(cleanPwd)
     });
 
-    res.status(201).json(formatSessionResponse(created));
+    const sessionRes = formatSessionResponse(created);
+    fireAuthTelemetry(req, {
+      event_type: 'register',
+      page_or_tab: 'login',
+      action_detail: `Registered account (${cleanId})`,
+      session_id: req.body?.session_id,
+      visitor_id: req.body?.visitor_id,
+      client_meta: req.body?.client_meta
+    }, sessionRes.token);
+    res.status(201).json(sessionRes);
   } catch (err) {
     res.status(500).json({ success: false, error: 'Registration failed.' });
   }
 });
 
-// Proxy Google OAuth + 2-Step Gmail OTP flow through hardened Python auth service
+// Proxy Google OAuth + OTP flows through hardened Python auth service
 async function forwardGoogleOtpRoute(req, res, pythonPath) {
   try {
-    const pyRes = await axios.post(`${PYTHON_URL}${pythonPath}`, req.body || {}, { timeout: 20000 });
+    const fwdHeaders = {};
+    if (req.headers['user-agent']) fwdHeaders['User-Agent'] = req.headers['user-agent'];
+    const realIp = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || req.ip;
+    if (realIp) fwdHeaders['X-Forwarded-For'] = String(realIp);
+    if (req.headers['x-sp-session-id']) fwdHeaders['x-sp-session-id'] = req.headers['x-sp-session-id'];
+    if (req.headers['x-sp-visitor-id']) fwdHeaders['x-sp-visitor-id'] = req.headers['x-sp-visitor-id'];
+    if (req.headers['accept-language']) fwdHeaders['Accept-Language'] = req.headers['accept-language'];
+    const pyRes = await axios.post(`${PYTHON_URL}${pythonPath}`, req.body || {}, {
+      headers: fwdHeaders,
+      timeout: 20000
+    });
     return res.status(pyRes.status).json(pyRes.data);
   } catch (err) {
     const status = err.response?.status || 502;

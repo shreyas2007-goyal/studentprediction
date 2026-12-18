@@ -364,3 +364,107 @@ def test_authenticated_upload_endpoint_blocks_malware_http_400():
     )
     assert res.status_code == 400
     assert "Security block" in res.text
+
+
+# =====================================================================
+# 4. VISITOR TELEMETRY, OWNER-ADMIN PRIVACY & CRON DIGEST AUDIT
+# =====================================================================
+def test_telemetry_admin_isolation_cron_auth_and_digest():
+    # Unauthenticated access to telemetry summary/export/digest strictly blocked (401)
+    assert client.get("/api/telemetry/summary").status_code == 401
+    assert client.get("/api/telemetry/export").status_code == 401
+    assert client.post("/api/telemetry/send-digest", json={}).status_code == 401
+
+    with patch.dict(os.environ, {"CRON_SECRET": "TEST_CRON_SECRET_XYZ_999"}, clear=False):
+        assert client.get("/api/telemetry/daily-digest").status_code == 401
+        assert client.get("/api/telemetry/daily-digest", headers={"Authorization": "Bearer WRONG_SECRET"}).status_code == 401
+
+    # Non-admin student strictly receives 403 Forbidden on admin telemetry routes
+    student_tok = _register_and_login()
+    assert client.get("/api/telemetry/summary", headers={"Authorization": f"Bearer {student_tok}"}).status_code == 403
+    assert client.post("/api/telemetry/send-digest", headers={"Authorization": f"Bearer {student_tok}"}, json={}).status_code == 403
+
+    # Non-verified password registration using owner email must be rejected
+    r_hijack = client.post(
+        "/api/auth/register",
+        json={
+            "user_id": f"hijack_{int(time.time() * 1000)}",
+            "email": "hello2000goyal@gmail.com",
+            "name": "Spoofer",
+            "password": "Password#1234",
+        },
+    )
+    assert r_hijack.status_code in (400, 403, 409)
+
+    # Record a public visit with simulated Vercel Geo + UA headers
+    r_track = client.post(
+        "/api/telemetry/track",
+        headers={
+            "X-Forwarded-For": "203.0.113.42",
+            "X-Vercel-IP-City": "New%20Delhi",
+            "X-Vercel-IP-Country-Region": "DL",
+            "X-Vercel-IP-Country": "IN",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0 Safari/537.36",
+        },
+        json={
+            "event_type": "page_visit",
+            "page_or_tab": "/",
+            "action_detail": "Visited login portal",
+            "visitor_id": "vis_audit_test",
+            "session_id": "ses_audit_test",
+            "client_meta": {"screen": "1920x1080", "language": "en-IN", "timezone": "Asia/Kolkata"},
+        },
+    )
+    assert r_track.status_code == 200
+    assert r_track.json()["data"]["recorded"] is True
+
+    # Sign in as verified owner admin via OTP -> promotes to role='admin'
+    captured = {}
+
+    def fake_send_otp(recipient_email: str, otp_code: str, recipient_name: str):
+        captured["email"] = recipient_email
+        captured["code"] = otp_code
+
+    with patch("modules.auth_service._send_otp_email", side_effect=fake_send_otp):
+        r_req = client.post("/api/auth/email/send-otp", json={"email": "hello2000goyal@gmail.com", "name": "Owner"})
+        assert r_req.status_code == 200
+        chal = r_req.json()["challenge_token"]
+        r_ver = client.post("/api/auth/email/verify-otp", json={"challenge_token": chal, "otp": captured["code"]})
+        assert r_ver.status_code == 200
+        owner_data = r_ver.json()
+        assert owner_data["user"]["role"] == "admin"
+        admin_tok = owner_data["token"]
+
+    # Owner admin reads summary containing IP, location & device info
+    r_sum = client.get("/api/telemetry/summary", headers={"Authorization": f"Bearer {admin_tok}"})
+    assert r_sum.status_code == 200, r_sum.text
+    sum_data = r_sum.json()["data"]
+    assert sum_data["kpis"]["visitors_checking_app"] >= 1
+    assert any(
+        s.get("ip_address") == "203.0.113.42"
+        and "New Delhi, DL, IN" in (s.get("location_label") or "")
+        and "Windows" in (s.get("os_name") or "")
+        for s in sum_data["sessions"]
+    )
+
+    # Scheduled cron daily digest endpoint accepts valid CRON_SECRET and attaches CSV
+    sent_capture = {}
+
+    def fake_digest_mail(recipient, subject, html_body, text_body, csv_bytes, csv_filename):
+        sent_capture["recipient"] = recipient
+        sent_capture["subject"] = subject
+        sent_capture["html"] = html_body
+        sent_capture["csv"] = csv_bytes.decode("utf-8")
+
+    with (
+        patch.dict(os.environ, {"CRON_SECRET": "TEST_CRON_SECRET_XYZ_999"}, clear=False),
+        patch("modules.telemetry_service._send_email_with_csv", side_effect=fake_digest_mail),
+    ):
+        r_cron = client.get(
+            "/api/telemetry/daily-digest",
+            headers={"Authorization": "Bearer TEST_CRON_SECRET_XYZ_999"},
+        )
+        assert r_cron.status_code == 200, r_cron.text
+        assert sent_capture["recipient"] == "hello2000goyal@gmail.com"
+        assert "203.0.113.42" in sent_capture["html"]
+        assert "New Delhi, DL, IN" in sent_capture["csv"]

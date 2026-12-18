@@ -10,7 +10,9 @@ import ModelLab from './pages/ModelLab';
 import Predictor from './pages/Predictor';
 import Students from './pages/Students';
 import History from './pages/History';
+import AdminActivity from './pages/AdminActivity';
 import LoginPage from './pages/LoginPage';
+import { trackTelemetryEvent } from './services/telemetry';
 import {
   getStats,
   getMLState,
@@ -31,7 +33,8 @@ const PAGE_TITLES = {
   modellab: 'ML Training Lab',
   predictor: 'Outcome Predictor',
   students: 'Dataset Records',
-  history: 'Prediction Log'
+  history: 'Prediction Log',
+  admin_audit: 'Admin Visitor & Activity Log'
 };
 
 export default function App() {
@@ -117,16 +120,40 @@ export default function App() {
   }, [authChecked, currentUser]);
 
   useEffect(() => {
+    trackTelemetryEvent({
+      eventType: 'page_visit',
+      pageOrTab: window.location.pathname || '/',
+      actionDetail: 'Opened portal landing'
+    });
+  }, []);
+
+  useEffect(() => {
     if (currentUser) {
       loadWorkspaceData();
     }
   }, [currentUser]);
+
+  useEffect(() => {
+    if (currentUser && activeTab) {
+      trackTelemetryEvent({
+        eventType: 'tab_view',
+        pageOrTab: activeTab,
+        actionDetail: `Viewed ${PAGE_TITLES[activeTab] || activeTab}`,
+        datasetName: mlState?.active_dataset_name || ''
+      });
+    }
+  }, [currentUser, activeTab, mlState?.active_dataset_name]);
 
   const handleLoginSuccess = (user) => {
     setCurrentUser(user);
   };
 
   const handleLogout = () => {
+    trackTelemetryEvent({
+      eventType: 'logout',
+      pageOrTab: activeTab,
+      actionDetail: 'Signed out of portal'
+    });
     localStorage.removeItem('campus_token');
     localStorage.removeItem('campus_user');
     setCurrentUser(null);
@@ -191,6 +218,7 @@ export default function App() {
           recordsList={recordsList}
           selectedRecord={selectedRecord}
           onSelectRecord={setSelectedRecord}
+          currentUser={currentUser}
         />
 
         <div className="flex-1 min-w-0 w-full space-y-5">
@@ -260,6 +288,9 @@ export default function App() {
               />
             )}
             {activeTab === 'history' && <History />}
+            {activeTab === 'admin_audit' && currentUser?.role === 'admin' && (
+              <AdminActivity currentUser={currentUser} />
+            )}
           </main>
         </div>
       </div>

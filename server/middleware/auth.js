@@ -16,7 +16,7 @@ function verifySignedToken(token) {
   try {
     const parsed = JSON.parse(Buffer.from(b64, 'base64url').toString('utf-8'));
     if (!parsed || typeof parsed !== 'object') return null;
-    if (parsed.kind === 'gmail_otp') return null; // Prevent OTP token session confusion
+    if (['gmail_otp', 'email_otp', 'phone_otp'].includes(parsed.kind)) return null; // Prevent OTP token session confusion
     if (!parsed.user_id) return null;
     if (parsed.exp && Date.now() > parsed.exp) return null;
     return parsed;

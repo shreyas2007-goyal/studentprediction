@@ -909,9 +909,9 @@ export default function LoginPage({ onLoginSuccess }) {
               </span>
             </button>
 
-            <div className="mt-4 text-center text-[10px] text-slate-400 flex items-center justify-center gap-1.5">
-              <Lock className="w-3 h-3" />
-              <span>Encrypted session portal access. All analytics locked until verified.</span>
+            <div className="mt-4 text-center text-[10px] text-slate-400 flex items-center justify-center gap-1.5 leading-relaxed">
+              <Lock className="w-3 h-3 flex-shrink-0" />
+              <span>Encrypted portal. IP, approximate region, device/browser info &amp; sign-in activity are logged for security auditing.</span>
             </div>
           </div>
         </div>

@@ -23,6 +23,15 @@ import config
 _FALLBACK_LOCAL_SECRET = hashlib.sha256(b"analytics_portal_secret_2026").hexdigest()
 
 
+def get_owner_email() -> str:
+    """Returns the configured portal owner/admin email that receives telemetry digests."""
+    return (
+        (os.environ.get("ADMIN_REPORT_EMAIL") or os.environ.get("SMTP_USER") or "hello2000goyal@gmail.com")
+        .strip()
+        .lower()
+    )
+
+
 def _get_token_secret() -> str:
     env_sec = os.environ.get("AUTH_SECRET")
     if env_sec and env_sec.strip():
@@ -242,6 +251,8 @@ def register_local(user_id: str, email: str, name: str, password: str, departmen
         raise ValueError("Full name must be at least 2 characters.")
     if len(pwd) < 6:
         raise ValueError("Password must be at least 6 characters.")
+    if clean_email == get_owner_email():
+        raise ValueError("This owner email requires Email OTP or Google verification.")
 
     users = _load_users()
     if clean_id in users:
@@ -722,6 +733,7 @@ def verify_google_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
     users = _load_users()
     existing = next((u for u in users.values() if u.get("email", "").lower() == email), None)
     provider_val = str(parsed.get("provider") or ("google" if parsed.get("kind") == "gmail_otp" else "email"))
+    is_owner = email == get_owner_email()
     if not existing:
         slug = re.sub(r"[^a-z0-9]", "", email.split("@")[0])[:12] or "user"
         uid = f"google_{profile_sub[-8:]}" if profile_sub else f"{provider_val}_{slug}_{secrets.token_hex(2)}"
@@ -729,8 +741,8 @@ def verify_google_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
             "user_id": uid,
             "email": email,
             "name": clean_name,
-            "role": "student",
-            "department": "Google Sign-In" if provider_val == "google" else "Email OTP",
+            "role": "admin" if is_owner else "student",
+            "department": "Owner Admin" if is_owner else ("Google Sign-In" if provider_val == "google" else "Email OTP"),
             "authProvider": provider_val,
             "avatar": profile_pic,
             "passwordHash": "",
@@ -739,6 +751,9 @@ def verify_google_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
         _save_users(users)
     else:
         changed = False
+        if is_owner and existing.get("role") != "admin":
+            existing["role"] = "admin"
+            changed = True
         if clean_name and existing.get("name") != clean_name:
             existing["name"] = clean_name
             changed = True

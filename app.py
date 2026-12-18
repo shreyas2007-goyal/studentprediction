@@ -29,7 +29,7 @@ except ImportError:
     uvicorn = None
 
 import config
-from modules import auth_service, dataset_manager, model_store
+from modules import auth_service, dataset_manager, model_store, telemetry_service
 from modules.data_loader import (
     load_dataset,
     get_dataset_metadata,
@@ -283,6 +283,8 @@ async def workspace_isolation_middleware(request: Request, call_next):
             "/api/auth/email/verify-otp",
             "/api/auth/phone/send-otp",
             "/api/auth/phone/verify-otp",
+            "/api/telemetry/track",
+            "/api/telemetry/daily-digest",
         }
         if path.startswith("/api/") and path not in public_paths:
             auth_h = request.headers.get("authorization") or ""
@@ -293,6 +295,7 @@ async def workspace_isolation_middleware(request: Request, call_next):
                     status_code=401,
                     content={"status": "error", "message": "Authentication required."},
                 )
+            request.state.user = decoded
 
         skip_sync_paths = {
             "/api/workspace/sync",
@@ -308,6 +311,12 @@ async def workspace_isolation_middleware(request: Request, call_next):
             "/api/auth/email/verify-otp",
             "/api/auth/phone/send-otp",
             "/api/auth/phone/verify-otp",
+            "/api/telemetry/track",
+            "/api/telemetry/summary",
+            "/api/telemetry/export",
+            "/api/telemetry/send-digest",
+            "/api/telemetry/daily-digest",
+            "/api/telemetry/logs",
         }
         req_ds_id = request.headers.get("X-Dataset-Id")
         req_ds_ver = request.headers.get("X-Dataset-Version")
@@ -509,8 +518,8 @@ async def py_email_send_otp(request: Request, payload: Dict[str, Any]):
 
 
 @app.post("/api/auth/email/verify-otp")
-async def py_email_verify_otp(payload: Dict[str, Any]):
-    return await py_google_verify_otp(payload)
+async def py_email_verify_otp(request: Request, payload: Dict[str, Any]):
+    return await py_google_verify_otp(request, payload)
 
 
 @app.post("/api/auth/phone/send-otp")
@@ -550,12 +559,28 @@ async def py_phone_verify_otp(payload: Dict[str, Any]):
 
 
 @app.post("/api/auth/google/verify-otp")
-async def py_google_verify_otp(payload: Dict[str, Any]):
+async def py_google_verify_otp(request: Request, payload: Dict[str, Any]):
     try:
-        return auth_service.verify_google_otp(
+        res = auth_service.verify_google_otp(
             challenge_token=str(payload.get("challenge_token") or ""),
             otp_code=str(payload.get("otp") or ""),
         )
+        try:
+            u = res.get("user") or {}
+            telemetry_service.record_event(
+                headers=dict(request.headers),
+                client_host=request.client.host if request.client else None,
+                event_type="login_success",
+                page_or_tab="login",
+                action_detail=f"Signed in via {u.get('authProvider', 'email')} OTP",
+                user=u,
+                session_id=payload.get("session_id") or request.headers.get("x-sp-session-id"),
+                visitor_id=payload.get("visitor_id") or request.headers.get("x-sp-visitor-id"),
+                client_meta=payload.get("client_meta") if isinstance(payload.get("client_meta"), dict) else {},
+            )
+        except Exception:
+            pass
+        return res
     except auth_service.RateLimitError as e:
         return JSONResponse(status_code=429, content={"success": False, "error": str(e)})
     except PermissionError as e:
@@ -564,6 +589,106 @@ async def py_google_verify_otp(payload: Dict[str, Any]):
         return JSONResponse(status_code=400, content={"success": False, "error": str(e)})
     except Exception:
         return JSONResponse(status_code=500, content={"success": False, "error": "OTP verification failed."})
+
+
+# =====================================================================
+# API: VISITOR & ACTIVITY TELEMETRY (/api/telemetry/*)
+# =====================================================================
+@app.post("/api/telemetry/track")
+async def py_telemetry_track(request: Request):
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            body = {}
+    except Exception:
+        body = {}
+
+    auth_h = request.headers.get("authorization") or ""
+    token = auth_h[7:].strip() if auth_h.lower().startswith("bearer ") else None
+    decoded_user = auth_service.verify_token(token) if token else None
+    res = telemetry_service.record_event(
+        headers=dict(request.headers),
+        client_host=request.client.host if request.client else None,
+        event_type=str(body.get("event_type") or "page_visit"),
+        page_or_tab=str(body.get("page_or_tab") or "/"),
+        action_detail=str(body.get("action_detail") or ""),
+        dataset_name=str(body.get("dataset_name") or ""),
+        session_id=body.get("session_id") or request.headers.get("x-sp-session-id"),
+        visitor_id=body.get("visitor_id") or request.headers.get("x-sp-visitor-id"),
+        user=decoded_user,
+        client_meta=body.get("client_meta") if isinstance(body.get("client_meta"), dict) else {},
+        enforce_rate_limit=True,
+    )
+    return {"success": True, "data": res}
+
+
+@app.get("/api/telemetry/summary")
+async def py_telemetry_summary(request: Request, date: Optional[str] = None, limit: int = 120):
+    user = getattr(request.state, "user", None)
+    if not user or user.get("role") != "admin":
+        return JSONResponse(status_code=403, content={"success": False, "error": "Owner admin privileges required."})
+    return {"success": True, "data": telemetry_service.get_telemetry_summary(date_str=date, limit=min(500, max(10, limit)))}
+
+
+@app.get("/api/telemetry/export")
+async def py_telemetry_export(request: Request, date: Optional[str] = None):
+    user = getattr(request.state, "user", None)
+    if not user or user.get("role") != "admin":
+        return JSONResponse(status_code=403, content={"success": False, "error": "Owner admin privileges required."})
+    csv_bytes = telemetry_service.export_telemetry_csv(date_str=date)
+    fname = f"visitor_activity_{date or telemetry_service._today_ist_str()}.csv"
+    return StreamingResponse(
+        io.BytesIO(csv_bytes),
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename={fname}"},
+    )
+
+
+@app.post("/api/telemetry/send-digest")
+async def py_telemetry_send_digest(request: Request):
+    user = getattr(request.state, "user", None)
+    if not user or user.get("role") != "admin":
+        return JSONResponse(status_code=403, content={"success": False, "error": "Owner admin privileges required."})
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    try:
+        res = telemetry_service.send_daily_digest(date_str=(body or {}).get("date"), trigger_source="manual_admin")
+        return {"success": True, "data": res}
+    except auth_service.MailDeliveryNotConfiguredError as e:
+        return JSONResponse(status_code=503, content={"success": False, "error": str(e)})
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"success": False, "error": f"Failed to send digest email: {e}"})
+
+
+@app.get("/api/telemetry/daily-digest")
+async def py_telemetry_daily_digest(request: Request, date: Optional[str] = None):
+    import hmac, os
+    auth_h = request.headers.get("authorization") or ""
+    bearer = auth_h[7:].strip() if auth_h.lower().startswith("bearer ") else ""
+    cron_secret = (os.environ.get("CRON_SECRET") or "").strip()
+    authorized_cron = bool(cron_secret and bearer and hmac.compare_digest(bearer, cron_secret))
+    decoded = auth_service.verify_token(bearer) if (bearer and not authorized_cron) else None
+    authorized_admin = bool(decoded and decoded.get("role") == "admin")
+    if not (authorized_cron or authorized_admin):
+        return JSONResponse(status_code=401, content={"success": False, "error": "Valid cron secret or admin auth required."})
+    try:
+        res = telemetry_service.send_daily_digest(date_str=date, trigger_source="vercel_cron" if authorized_cron else "admin_api")
+        return {"success": True, "data": res}
+    except auth_service.MailDeliveryNotConfiguredError as e:
+        return JSONResponse(status_code=503, content={"success": False, "error": str(e)})
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"success": False, "error": f"Digest error: {e}"})
+
+
+@app.delete("/api/telemetry/logs")
+async def py_telemetry_clear(request: Request, date: Optional[str] = None):
+    user = getattr(request.state, "user", None)
+    if not user or user.get("role") != "admin":
+        return JSONResponse(status_code=403, content={"success": False, "error": "Owner admin privileges required."})
+    removed = telemetry_service.clear_telemetry_logs(date_str=date)
+    return {"success": True, "removed": removed}
 
 
 # =====================================================================

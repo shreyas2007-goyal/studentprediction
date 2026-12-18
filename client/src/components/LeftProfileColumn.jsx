@@ -13,7 +13,8 @@ import {
   Table2,
   History,
   Cpu,
-  Image
+  Image,
+  ShieldCheck
 } from 'lucide-react';
 import StudentAvatar from './StudentAvatar';
 import { resolveStudentProfile } from '../utils/studentProfile';
@@ -25,7 +26,8 @@ export default function LeftProfileColumn({
   mlState,
   recordsList = [],
   selectedRecord,
-  onSelectRecord
+  onSelectRecord,
+  currentUser
 }) {
   const isBuiltin = mlState?.is_builtin !== false;
   const datasetName = mlState?.active_dataset_name || 'Mathematics';
@@ -43,6 +45,9 @@ export default function LeftProfileColumn({
     { id: 'predictor', label: 'Outcome Predictor', icon: Target },
     { id: 'students', label: 'Dataset Records', icon: Table2, count: totalRows },
     { id: 'history', label: 'Prediction Log', icon: History, count: stats?.totalPredictions },
+    ...(currentUser?.role === 'admin'
+      ? [{ id: 'admin_audit', label: 'Admin Visitor Log', icon: ShieldCheck }]
+      : [])
   ];
 
   // Active Inspected Record Details (picked from dataset columns or deterministic gender-matched profile)

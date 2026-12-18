@@ -4,7 +4,9 @@ Routes auth, telemetry, predictions, workspace sync, and ML/chart endpoints
 in-process through FastAPI without requiring a sidecar Express server.
 """
 import asyncio
+import hmac
 import json
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -18,7 +20,7 @@ import config  # noqa: E402
 from fastapi import FastAPI, Request  # noqa: E402
 from fastapi.responses import JSONResponse, Response  # noqa: E402
 from app import app as ml_app  # noqa: E402
-from modules import auth_service  # noqa: E402
+from modules import auth_service, telemetry_service  # noqa: E402
 from modules.database_manager import get_all_predictions, delete_prediction  # noqa: E402
 
 app = FastAPI(title="Student Performance Vercel API")
@@ -101,6 +103,8 @@ async def security_and_auth_middleware(request: Request, call_next):
         "/api/auth/phone/verify-otp",
         "/api/auth/google/sandbox",
         "/api/auth/me",
+        "/api/telemetry/track",
+        "/api/telemetry/daily-digest",
     }
     if path == "/api/auth/google/config" and request.method == "GET":
         is_public = True
@@ -206,22 +210,68 @@ async def google_cfg_post(request: Request):
     return {"success": True, "configured": bool(saved), "clientId": saved}
 
 
+async def _read_json_body(request: Request) -> Dict[str, Any]:
+    try:
+        raw = await request.json()
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def _tracking_meta_from_req(request: Request, body: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "session_id": body.get("session_id") or request.headers.get("x-sp-session-id"),
+        "visitor_id": body.get("visitor_id") or request.headers.get("x-sp-visitor-id"),
+        "client_meta": body.get("client_meta") if isinstance(body.get("client_meta"), dict) else {},
+    }
+
+
+def _safe_record_telemetry(**kwargs: Any) -> None:
+    try:
+        telemetry_service.record_event(**kwargs)
+    except Exception:
+        pass
+
+
+def _is_admin_user(user: Optional[Dict[str, Any]]) -> bool:
+    return bool(user and user.get("role") == "admin")
+
+
 @app.post("/api/auth/login")
 async def auth_login(request: Request):
-    body = await request.json()
+    body = await _read_json_body(request)
+    meta = _tracking_meta_from_req(request, body)
     ident = str(body.get("identifier") or "").strip()
     pwd = str(body.get("password") or "")
     if not ident or not pwd or not pwd.strip():
         return JSONResponse(status_code=400, content={"success": False, "error": "User ID / Email and password are required."})
     res = auth_service.authenticate_local(ident, pwd)
     if not res:
+        _safe_record_telemetry(
+            headers=dict(request.headers),
+            client_host=request.client.host if request.client else None,
+            event_type="login_failed",
+            page_or_tab="login",
+            action_detail=f"Failed password login for {ident[:64]}",
+            **meta,
+        )
         return JSONResponse(status_code=401, content={"success": False, "error": "Invalid credentials."})
+    _safe_record_telemetry(
+        headers=dict(request.headers),
+        client_host=request.client.host if request.client else None,
+        event_type="login_success",
+        page_or_tab="login",
+        action_detail="Signed in with password",
+        user=res.get("user"),
+        **meta,
+    )
     return res
 
 
 @app.post("/api/auth/register")
 async def auth_register(request: Request):
-    body = await request.json()
+    body = await _read_json_body(request)
+    meta = _tracking_meta_from_req(request, body)
     uid = str(body.get("user_id") or "").strip()
     email = str(body.get("email") or "").strip()
     name = str(body.get("name") or "").strip()
@@ -231,6 +281,15 @@ async def auth_register(request: Request):
         return JSONResponse(status_code=400, content={"success": False, "error": "All registration fields are required."})
     try:
         res = auth_service.register_local(uid, email, name, pwd, dept)
+        _safe_record_telemetry(
+            headers=dict(request.headers),
+            client_host=request.client.host if request.client else None,
+            event_type="register",
+            page_or_tab="login",
+            action_detail=f"Registered account ({res['user']['user_id']})",
+            user=res.get("user"),
+            **meta,
+        )
         return JSONResponse(status_code=201, content=res)
     except ValueError as e:
         status = 409 if "already" in str(e).lower() else 400
@@ -246,13 +305,23 @@ def _get_client_ip(request: Request) -> str:
 
 @app.post("/api/auth/google")
 async def auth_google(request: Request):
-    body = await request.json()
+    body = await _read_json_body(request)
+    meta = _tracking_meta_from_req(request, body)
     try:
-        return auth_service.request_google_otp(
+        res = auth_service.request_google_otp(
             id_token=body.get("id_token"),
             access_token=body.get("access_token"),
             client_ip=_get_client_ip(request),
         )
+        _safe_record_telemetry(
+            headers=dict(request.headers),
+            client_host=request.client.host if request.client else None,
+            event_type="otp_requested",
+            page_or_tab="login",
+            action_detail=f"Requested Google OAuth OTP ({res.get('masked_email', '')})",
+            **meta,
+        )
+        return res
     except auth_service.MailDeliveryNotConfiguredError as e:
         return JSONResponse(status_code=503, content={"success": False, "code": "OTP_MAIL_UNCONFIGURED", "error": str(e)})
     except auth_service.RateLimitError as e:
@@ -265,15 +334,25 @@ async def auth_google(request: Request):
 
 @app.post("/api/auth/google/send-otp")
 async def auth_google_send_otp(request: Request):
-    body = await request.json()
+    body = await _read_json_body(request)
+    meta = _tracking_meta_from_req(request, body)
     try:
-        return auth_service.request_google_otp(
+        res = auth_service.request_google_otp(
             email=body.get("email"),
             name=body.get("name"),
             id_token=body.get("id_token"),
             access_token=body.get("access_token"),
             client_ip=_get_client_ip(request),
         )
+        _safe_record_telemetry(
+            headers=dict(request.headers),
+            client_host=request.client.host if request.client else None,
+            event_type="otp_requested",
+            page_or_tab="login",
+            action_detail=f"Requested Gmail OTP ({res.get('masked_email', '')})",
+            **meta,
+        )
+        return res
     except auth_service.MailDeliveryNotConfiguredError as e:
         return JSONResponse(status_code=503, content={"success": False, "code": "OTP_MAIL_UNCONFIGURED", "error": str(e)})
     except auth_service.RateLimitError as e:
@@ -288,15 +367,43 @@ async def auth_google_send_otp(request: Request):
 
 @app.post("/api/auth/google/verify-otp")
 async def auth_google_verify_otp(request: Request):
-    body = await request.json()
+    body = await _read_json_body(request)
+    meta = _tracking_meta_from_req(request, body)
     try:
-        return auth_service.verify_google_otp(
+        res = auth_service.verify_google_otp(
             challenge_token=str(body.get("challenge_token") or ""),
             otp_code=str(body.get("otp") or ""),
         )
+        u = res.get("user") or {}
+        _safe_record_telemetry(
+            headers=dict(request.headers),
+            client_host=request.client.host if request.client else None,
+            event_type="login_success",
+            page_or_tab="login",
+            action_detail=f"Signed in via {u.get('authProvider', 'email')} OTP",
+            user=u,
+            **meta,
+        )
+        return res
     except auth_service.RateLimitError as e:
+        _safe_record_telemetry(
+            headers=dict(request.headers),
+            client_host=request.client.host if request.client else None,
+            event_type="login_failed",
+            page_or_tab="login",
+            action_detail=f"OTP rate-limited: {str(e)[:80]}",
+            **meta,
+        )
         return JSONResponse(status_code=429, content={"success": False, "error": str(e)})
     except PermissionError as e:
+        _safe_record_telemetry(
+            headers=dict(request.headers),
+            client_host=request.client.host if request.client else None,
+            event_type="login_failed",
+            page_or_tab="login",
+            action_detail=f"OTP rejected: {str(e)[:80]}",
+            **meta,
+        )
         return JSONResponse(status_code=401, content={"success": False, "error": str(e)})
     except ValueError as e:
         return JSONResponse(status_code=400, content={"success": False, "error": str(e)})
@@ -306,14 +413,24 @@ async def auth_google_verify_otp(request: Request):
 
 @app.post("/api/auth/email/send-otp")
 async def auth_email_send_otp(request: Request):
-    body = await request.json()
+    body = await _read_json_body(request)
+    meta = _tracking_meta_from_req(request, body)
     try:
-        return auth_service.request_google_otp(
+        res = auth_service.request_google_otp(
             email=body.get("email"),
             name=body.get("name"),
             client_ip=_get_client_ip(request),
             require_gmail=False,
         )
+        _safe_record_telemetry(
+            headers=dict(request.headers),
+            client_host=request.client.host if request.client else None,
+            event_type="otp_requested",
+            page_or_tab="login",
+            action_detail=f"Requested Email OTP ({res.get('masked_email', '')})",
+            **meta,
+        )
+        return res
     except auth_service.MailDeliveryNotConfiguredError as e:
         return JSONResponse(status_code=503, content={"success": False, "code": "OTP_MAIL_UNCONFIGURED", "error": str(e)})
     except auth_service.RateLimitError as e:
@@ -331,13 +448,23 @@ async def auth_email_verify_otp(request: Request):
 
 @app.post("/api/auth/phone/send-otp")
 async def auth_phone_send_otp(request: Request):
-    body = await request.json()
+    body = await _read_json_body(request)
+    meta = _tracking_meta_from_req(request, body)
     try:
-        return auth_service.request_phone_otp(
+        res = auth_service.request_phone_otp(
             phone=str(body.get("phone") or ""),
             name=body.get("name"),
             client_ip=_get_client_ip(request),
         )
+        _safe_record_telemetry(
+            headers=dict(request.headers),
+            client_host=request.client.host if request.client else None,
+            event_type="otp_requested",
+            page_or_tab="login",
+            action_detail=f"Requested SMS OTP ({res.get('masked_phone', '')})",
+            **meta,
+        )
+        return res
     except auth_service.SmsDeliveryNotConfiguredError as e:
         return JSONResponse(status_code=503, content={"success": False, "code": "SMS_UNCONFIGURED", "error": str(e)})
     except auth_service.RateLimitError as e:
@@ -350,12 +477,23 @@ async def auth_phone_send_otp(request: Request):
 
 @app.post("/api/auth/phone/verify-otp")
 async def auth_phone_verify_otp(request: Request):
-    body = await request.json()
+    body = await _read_json_body(request)
+    meta = _tracking_meta_from_req(request, body)
     try:
-        return auth_service.verify_phone_otp(
+        res = auth_service.verify_phone_otp(
             challenge_token=str(body.get("challenge_token") or ""),
             otp_code=str(body.get("otp") or ""),
         )
+        _safe_record_telemetry(
+            headers=dict(request.headers),
+            client_host=request.client.host if request.client else None,
+            event_type="login_success",
+            page_or_tab="login",
+            action_detail="Signed in via Phone SMS OTP",
+            user=res.get("user"),
+            **meta,
+        )
+        return res
     except auth_service.RateLimitError as e:
         return JSONResponse(status_code=429, content={"success": False, "error": str(e)})
     except PermissionError as e:
@@ -385,6 +523,103 @@ async def auth_me(request: Request):
         "success": True,
         "user": {k: v for k, v in decoded.items() if k != "exp"},
     }
+
+
+# =====================================================================
+# VISITOR & ACTIVITY TELEMETRY (/api/telemetry/*)
+# =====================================================================
+@app.post("/api/telemetry/track")
+async def telemetry_track(request: Request):
+    body = await _read_json_body(request)
+    auth_h = request.headers.get("authorization") or ""
+    token = auth_h[7:].strip() if auth_h.lower().startswith("bearer ") else None
+    decoded_user = auth_service.verify_token(token) if token else None
+
+    res = telemetry_service.record_event(
+        headers=dict(request.headers),
+        client_host=request.client.host if request.client else None,
+        event_type=str(body.get("event_type") or "page_visit"),
+        page_or_tab=str(body.get("page_or_tab") or "/"),
+        action_detail=str(body.get("action_detail") or ""),
+        dataset_name=str(body.get("dataset_name") or ""),
+        session_id=body.get("session_id") or request.headers.get("x-sp-session-id"),
+        visitor_id=body.get("visitor_id") or request.headers.get("x-sp-visitor-id"),
+        user=decoded_user,
+        client_meta=body.get("client_meta") if isinstance(body.get("client_meta"), dict) else {},
+        enforce_rate_limit=True,
+    )
+    return {"success": True, "data": res}
+
+
+@app.get("/api/telemetry/summary")
+async def telemetry_summary(request: Request, date: Optional[str] = None, limit: int = 120):
+    user = getattr(request.state, "user", None)
+    if not _is_admin_user(user):
+        return JSONResponse(status_code=403, content={"success": False, "error": "Owner admin privileges required."})
+    return {"success": True, "data": telemetry_service.get_telemetry_summary(date_str=date, limit=min(500, max(10, limit)))}
+
+
+@app.get("/api/telemetry/export")
+async def telemetry_export(request: Request, date: Optional[str] = None):
+    user = getattr(request.state, "user", None)
+    if not _is_admin_user(user):
+        return JSONResponse(status_code=403, content={"success": False, "error": "Owner admin privileges required."})
+    csv_bytes = telemetry_service.export_telemetry_csv(date_str=date)
+    fname = f"visitor_activity_{date or telemetry_service._today_ist_str()}.csv"
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename={fname}"},
+    )
+
+
+@app.post("/api/telemetry/send-digest")
+async def telemetry_send_digest_manual(request: Request):
+    user = getattr(request.state, "user", None)
+    if not _is_admin_user(user):
+        return JSONResponse(status_code=403, content={"success": False, "error": "Owner admin privileges required."})
+    body = await _read_json_body(request)
+    try:
+        res = telemetry_service.send_daily_digest(date_str=body.get("date"), trigger_source="manual_admin")
+        return {"success": True, "data": res}
+    except auth_service.MailDeliveryNotConfiguredError as e:
+        return JSONResponse(status_code=503, content={"success": False, "error": str(e)})
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"success": False, "error": f"Failed to send digest email: {e}"})
+
+
+@app.get("/api/telemetry/daily-digest")
+async def telemetry_daily_digest_cron(request: Request, date: Optional[str] = None):
+    auth_h = request.headers.get("authorization") or ""
+    bearer = auth_h[7:].strip() if auth_h.lower().startswith("bearer ") else ""
+    cron_secret = (os.environ.get("CRON_SECRET") or "").strip()
+
+    authorized_cron = bool(cron_secret and bearer and hmac.compare_digest(bearer, cron_secret))
+    decoded_user = auth_service.verify_token(bearer) if (bearer and not authorized_cron) else None
+    authorized_admin = _is_admin_user(decoded_user)
+
+    if not (authorized_cron or authorized_admin):
+        return JSONResponse(status_code=401, content={"success": False, "error": "Valid cron secret or admin authentication required."})
+
+    try:
+        res = telemetry_service.send_daily_digest(
+            date_str=date,
+            trigger_source="vercel_cron" if authorized_cron else "admin_api",
+        )
+        return {"success": True, "data": res}
+    except auth_service.MailDeliveryNotConfiguredError as e:
+        return JSONResponse(status_code=503, content={"success": False, "error": str(e)})
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"success": False, "error": f"Daily digest dispatch failed: {e}"})
+
+
+@app.delete("/api/telemetry/logs")
+async def telemetry_clear(request: Request, date: Optional[str] = None):
+    user = getattr(request.state, "user", None)
+    if not _is_admin_user(user):
+        return JSONResponse(status_code=403, content={"success": False, "error": "Owner admin privileges required."})
+    removed = telemetry_service.clear_telemetry_logs(date_str=date)
+    return {"success": True, "removed": removed}
 
 
 # =====================================================================
@@ -453,6 +688,17 @@ async def create_prediction(request: Request):
         return JSONResponse(status_code=st_code, content={"success": False, "code": parsed.get("code"), "error": parsed.get("message") or parsed.get("errors") or "Inference failed"})
 
     raw_risk = parsed.get("risk_category", "Low Risk")
+    _safe_record_telemetry(
+        headers=dict(request.headers),
+        client_host=request.client.host if request.client else None,
+        event_type="prediction",
+        page_or_tab="predictor",
+        action_detail=f"Predicted {student_id} ({raw_risk})",
+        dataset_name=str(cohort or ""),
+        session_id=request.headers.get("x-sp-session-id"),
+        visitor_id=request.headers.get("x-sp-visitor-id"),
+        user=getattr(request.state, "user", None),
+    )
     risk_tier = "High Risk (At-Risk)" if "High" in raw_risk else ("Moderate Risk" if "Moderate" in raw_risk else "Low Risk")
     xai = [
         {
@@ -537,6 +783,27 @@ _ML_PATH_MAP = {
 _BINARY_ROUTES = {"charts/download", "export/pdf", "export/excel", "export/cleaned-csv", "export/history-csv"}
 
 
+_TRACKED_ML_ACTIONS = {
+    "dataset/upload": ("dataset_upload", "Uploaded custom dataset"),
+    "cohort/switch": ("dataset_switch", "Switched active dataset"),
+    "dataset/random": ("dataset_switch", "Picked random Kaggle dataset"),
+    "cleaning/run": ("ml_train", "Ran data cleaning pipeline"),
+    "models/live-train": ("ml_train", "Live-trained student ML models"),
+    "regression/simple": ("ml_train", "Trained simple linear regression"),
+    "regression/multiple": ("ml_train", "Trained multiple linear regression"),
+    "classification/train": ("ml_train", "Trained classification models"),
+    "fairness/audit": ("ml_train", "Ran bias & fairness audit"),
+    "clustering/run": ("ml_train", "Ran student clustering"),
+    "ensemble/cv": ("ml_train", "Ran stratified K-fold validation"),
+    "charts/generate": ("export", "Generated Seaborn chart visualization"),
+    "charts/download": ("export", "Downloaded chart image"),
+    "export/pdf": ("export", "Exported PDF analytics report"),
+    "export/excel": ("export", "Exported Excel analytics workbook"),
+    "export/cleaned-csv": ("export", "Exported cleaned CSV dataset"),
+    "export/history-csv": ("export", "Exported prediction history CSV"),
+}
+
+
 @app.api_route("/api/ml/{subpath:path}", methods=["GET", "POST", "PUT", "DELETE"])
 async def proxy_ml(subpath: str, request: Request):
     headers_dict = dict(request.headers)
@@ -575,6 +842,20 @@ async def proxy_ml(subpath: str, request: Request):
             pass
 
     st_code, resp_hdrs, raw = await _call_ml_app(request.method, target, headers_dict, qs_bytes, body_bytes)
+
+    if st_code < 400 and subpath in _TRACKED_ML_ACTIONS:
+        evt_t, evt_desc = _TRACKED_ML_ACTIONS[subpath]
+        _safe_record_telemetry(
+            headers=headers_dict,
+            client_host=request.client.host if request.client else None,
+            event_type=evt_t,
+            page_or_tab=subpath,
+            action_detail=evt_desc,
+            dataset_name=str(request.headers.get("x-dataset-id") or ""),
+            session_id=request.headers.get("x-sp-session-id"),
+            visitor_id=request.headers.get("x-sp-visitor-id"),
+            user=getattr(request.state, "user", None),
+        )
 
     if st_code >= 400:
         try:
