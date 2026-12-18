@@ -9,6 +9,7 @@ import json
 import base64
 import random
 import re
+import threading
 import uuid
 from pathlib import Path
 from typing import Dict, Any, Optional, List
@@ -135,6 +136,7 @@ templates = Jinja2Templates(directory=str(TEMPLATES_DIR)) if (Jinja2Templates an
 # Per-Visitor Isolated Workspaces
 _CURRENT_WS_ID: contextvars.ContextVar[str] = contextvars.ContextVar("app_ws_id", default="default")
 _WORKSPACES: Dict[str, Dict[str, Any]] = {}
+_WS_LOCK = threading.Lock()
 
 
 def _new_workspace_dict() -> Dict[str, Any]:
@@ -165,13 +167,19 @@ def _new_workspace_dict() -> Dict[str, Any]:
 
 def _get_ws_dict() -> Dict[str, Any]:
     ws_id = _CURRENT_WS_ID.get() or "default"
-    if ws_id not in _WORKSPACES:
-        if len(_WORKSPACES) > 100:
-            oldest_key = next(iter(_WORKSPACES))
-            if oldest_key != "default":
-                _WORKSPACES.pop(oldest_key, None)
-        _WORKSPACES[ws_id] = _new_workspace_dict()
-    return _WORKSPACES[ws_id]
+    ws = _WORKSPACES.get(ws_id)
+    if ws is not None:
+        return ws
+    with _WS_LOCK:
+        ws = _WORKSPACES.get(ws_id)
+        if ws is None:
+            if len(_WORKSPACES) > 100:
+                oldest_key = next((k for k in _WORKSPACES if k != "default"), None)
+                if oldest_key is not None:
+                    _WORKSPACES.pop(oldest_key, None)
+            ws = _new_workspace_dict()
+            _WORKSPACES[ws_id] = ws
+        return ws
 
 
 class _WorkspaceProxy:

@@ -22,7 +22,8 @@ except ImportError:
     go = _GoStub()
 import matplotlib
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt
+from matplotlib.figure import Figure
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 import io
 import config
 from utils.visualizations import apply_academic_styling
@@ -333,21 +334,23 @@ def generate_dendrogram_figure(df: pd.DataFrame, sample_size: int = 60, features
     
     linked = linkage(X_scaled, method="ward")
     
-    plt.figure(figsize=(10, 5))
+    fig = Figure(figsize=(10, 5))
+    ax = fig.add_subplot(111)
     dendrogram(
         linked,
         orientation="top",
         distance_sort="descending",
-        show_leaf_counts=True
+        show_leaf_counts=True,
+        ax=ax,
     )
-    plt.title("Hierarchical Clustering Dendrogram (Ward Linkage)", fontsize=12, fontweight="bold")
-    plt.xlabel("Sample Student Index", fontsize=10)
-    plt.ylabel("Ward Euclidean Distance", fontsize=10)
-    plt.grid(axis="y", linestyle="--", alpha=0.5)
-    plt.tight_layout()
-    
+    ax.set_title("Hierarchical Clustering Dendrogram (Ward Linkage)", fontsize=12, fontweight="bold")
+    ax.set_xlabel("Sample Student Index", fontsize=10)
+    ax.set_ylabel("Ward Euclidean Distance", fontsize=10)
+    ax.grid(axis="y", linestyle="--", alpha=0.5)
+    fig.tight_layout()
+
+    FigureCanvasAgg(fig)
     buf = io.BytesIO()
-    plt.savefig(buf, format="png", dpi=150)
-    plt.close()
+    fig.savefig(buf, format="png", dpi=150)
     buf.seek(0)
     return buf.getvalue()

@@ -9,6 +9,7 @@ import io
 import json
 import os
 import re
+import threading
 import uuid
 import zipfile
 from datetime import datetime
@@ -469,6 +470,16 @@ def infer_default_target_config(df: pd.DataFrame) -> Dict[str, Any]:
     }
 
 
+_REG_LOCK = threading.Lock()
+
+
+def _atomic_write_json(target_path: Path, data: Dict[str, Any]) -> None:
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target_path.with_name(f".{target_path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    tmp_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    os.replace(tmp_path, target_path)
+
+
 def _load_registry() -> Dict[str, Any]:
     reg_path = get_registry_path()
     if not reg_path.exists():
@@ -480,9 +491,7 @@ def _load_registry() -> Dict[str, Any]:
 
 
 def _save_registry(reg: Dict[str, Any]) -> None:
-    reg_path = get_registry_path()
-    reg_path.parent.mkdir(parents=True, exist_ok=True)
-    reg_path.write_text(json.dumps(reg, indent=2), encoding="utf-8")
+    _atomic_write_json(get_registry_path(), reg)
 
 
 def register_uploaded_dataset(
@@ -520,9 +529,10 @@ def register_uploaded_dataset(
         **t_cfg,
     }
 
-    reg = _load_registry()
-    reg["datasets"][ds_id] = entry
-    _save_registry(reg)
+    with _REG_LOCK:
+        reg = _load_registry()
+        reg["datasets"][ds_id] = entry
+        _save_registry(reg)
     return entry
 
 
@@ -567,8 +577,8 @@ def _load_kaggle_meta() -> Dict[str, Any]:
 def _save_kaggle_meta(meta: Dict[str, Any]) -> None:
     target_path = _get_kaggle_meta_writable_path()
     try:
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        target_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        with _REG_LOCK:
+            _atomic_write_json(target_path, meta)
     except OSError:
         pass
 

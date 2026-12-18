@@ -3,12 +3,16 @@ Dual-Backend Database Manager for persisting and auditing student risk predictio
 Uses Neon Serverless PostgreSQL automatically when DATABASE_URL is configured
 (Vercel production & preview), falling back cleanly to local SQLite offline.
 """
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Set
 import json
 import sqlite3
+import threading
 from datetime import datetime
 import config
 from modules import neon_db
+
+_SQLITE_INIT_LOCK = threading.Lock()
+_SQLITE_INIT_PATHS: Set[str] = set()
 
 _PG_PRED_DDL = [
     """
@@ -44,11 +48,21 @@ _PRED_COLUMNS = [
 
 
 def get_db_connection() -> sqlite3.Connection:
-    """Creates a connection to the SQLite database and ensures the schema is initialized."""
+    """Creates a connection to the SQLite database and ensures the schema is initialized safely."""
     config.DATABASE_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(config.DATABASE_PATH), check_same_thread=False)
+    db_str = str(config.DATABASE_PATH)
+    conn = sqlite3.connect(db_str, timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    init_db(conn)
+    conn.execute("PRAGMA busy_timeout=15000")
+    if db_str not in _SQLITE_INIT_PATHS:
+        with _SQLITE_INIT_LOCK:
+            if db_str not in _SQLITE_INIT_PATHS:
+                try:
+                    conn.execute("PRAGMA journal_mode=WAL")
+                except sqlite3.Error:
+                    pass
+                init_db(conn)
+                _SQLITE_INIT_PATHS.add(db_str)
     return conn
 
 
@@ -114,30 +128,31 @@ def save_prediction(
         return int(row["id"]) if row and row.get("id") is not None else 0
 
     conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute(
-        """
-        INSERT INTO predictions_history (
-            timestamp, student_ref_id, prediction_mode, predicted_grade,
-            predicted_pass, fail_probability, risk_category, model_used, input_features_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            now_str,
-            student_ref_id,
-            prediction_mode,
-            predicted_grade,
-            pass_int,
-            fail_probability,
-            risk_category,
-            model_used,
-            features_json,
-        ),
-    )
-    conn.commit()
-    record_id = cursor.lastrowid
-    conn.close()
-    return record_id
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            INSERT INTO predictions_history (
+                timestamp, student_ref_id, prediction_mode, predicted_grade,
+                predicted_pass, fail_probability, risk_category, model_used, input_features_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                now_str,
+                student_ref_id,
+                prediction_mode,
+                predicted_grade,
+                pass_int,
+                fail_probability,
+                risk_category,
+                model_used,
+                features_json,
+            ),
+        )
+        conn.commit()
+        return cursor.lastrowid
+    finally:
+        conn.close()
 
 
 def get_all_predictions(
@@ -162,22 +177,23 @@ def get_all_predictions(
         return pd.DataFrame(rows, columns=_PRED_COLUMNS) if not rows else pd.DataFrame(rows)
 
     conn = get_db_connection()
-    query = "SELECT * FROM predictions_history WHERE 1=1"
-    params = []
+    try:
+        query = "SELECT * FROM predictions_history WHERE 1=1"
+        params = []
 
-    if search_query:
-        query += " AND student_ref_id LIKE ?"
-        params.append(f"%{search_query.strip()}%")
+        if search_query:
+            query += " AND student_ref_id LIKE ?"
+            params.append(f"%{search_query.strip()}%")
 
-    if risk_filter and risk_filter != "All":
-        query += " AND risk_category = ?"
-        params.append(risk_filter)
+        if risk_filter and risk_filter != "All":
+            query += " AND risk_category = ?"
+            params.append(risk_filter)
 
-    query += " ORDER BY id DESC"
+        query += " ORDER BY id DESC"
 
-    df = pd.read_sql_query(query, conn, params=params)
-    conn.close()
-    return df
+        return pd.read_sql_query(query, conn, params=params)
+    finally:
+        conn.close()
 
 
 def count_predictions() -> int:
@@ -188,10 +204,12 @@ def count_predictions() -> int:
         return int(row["cnt"]) if row and row.get("cnt") is not None else 0
 
     conn = get_db_connection()
-    cursor = conn.cursor()
-    row = cursor.execute("SELECT COUNT(*) FROM predictions_history").fetchone()
-    conn.close()
-    return int(row[0]) if row else 0
+    try:
+        cursor = conn.cursor()
+        row = cursor.execute("SELECT COUNT(*) FROM predictions_history").fetchone()
+        return int(row[0]) if row else 0
+    finally:
+        conn.close()
 
 
 def delete_prediction(record_id: int) -> bool:
@@ -201,12 +219,13 @@ def delete_prediction(record_id: int) -> bool:
         return neon_db.execute_write("DELETE FROM predictions_history WHERE id = $1", [int(record_id)]) > 0
 
     conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("DELETE FROM predictions_history WHERE id = ?", (record_id,))
-    conn.commit()
-    deleted = cursor.rowcount > 0
-    conn.close()
-    return deleted
+    try:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM predictions_history WHERE id = ?", (record_id,))
+        conn.commit()
+        return cursor.rowcount > 0
+    finally:
+        conn.close()
 
 
 def clear_all_predictions() -> int:
@@ -216,9 +235,11 @@ def clear_all_predictions() -> int:
         return neon_db.execute_write("DELETE FROM predictions_history")
 
     conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("DELETE FROM predictions_history")
-    count = cursor.rowcount
-    conn.commit()
-    conn.close()
-    return count
+    try:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM predictions_history")
+        count = cursor.rowcount
+        conn.commit()
+        return count
+    finally:
+        conn.close()

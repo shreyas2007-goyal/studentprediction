@@ -17,13 +17,14 @@ import re
 import smtplib
 import sqlite3
 import ssl
+import threading
 import time
 import urllib.parse
 import urllib.request
 import json
 from datetime import datetime, timezone, timedelta
 from email.message import EmailMessage
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import config
 from modules import auth_service, neon_db
@@ -120,6 +121,9 @@ _ALLOWED_EVENT_TYPES = {
 }
 
 _RATE_BUCKETS: Dict[str, List[float]] = {}
+_RATE_LOCK = threading.Lock()
+_SQLITE_INIT_LOCK = threading.Lock()
+_SQLITE_INIT_PATHS: Set[str] = set()
 _MAX_BEACON_PER_MIN = 90
 
 
@@ -138,9 +142,19 @@ def _clean_text(val: Any, max_len: int = 160, default: str = "") -> str:
 
 def _get_conn() -> sqlite3.Connection:
     config.DATABASE_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(TELEMETRY_DB_PATH), check_same_thread=False)
+    db_str = str(TELEMETRY_DB_PATH)
+    conn = sqlite3.connect(db_str, timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    _init_tables(conn)
+    conn.execute("PRAGMA busy_timeout=15000")
+    if db_str not in _SQLITE_INIT_PATHS:
+        with _SQLITE_INIT_LOCK:
+            if db_str not in _SQLITE_INIT_PATHS:
+                try:
+                    conn.execute("PRAGMA journal_mode=WAL")
+                except sqlite3.Error:
+                    pass
+                _init_tables(conn)
+                _SQLITE_INIT_PATHS.add(db_str)
     return conn
 
 
@@ -333,13 +347,14 @@ def extract_request_context(
 
 def _check_rate_limit(ip_addr: str) -> bool:
     now = time.time()
-    bucket = [t for t in _RATE_BUCKETS.get(ip_addr, []) if now - t < 60]
-    if len(bucket) >= _MAX_BEACON_PER_MIN:
+    with _RATE_LOCK:
+        bucket = [t for t in _RATE_BUCKETS.get(ip_addr, []) if now - t < 60]
+        if len(bucket) >= _MAX_BEACON_PER_MIN:
+            _RATE_BUCKETS[ip_addr] = bucket
+            return False
+        bucket.append(now)
         _RATE_BUCKETS[ip_addr] = bucket
-        return False
-    bucket.append(now)
-    _RATE_BUCKETS[ip_addr] = bucket
-    return True
+        return True
 
 
 def record_event(

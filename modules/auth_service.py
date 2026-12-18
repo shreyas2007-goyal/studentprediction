@@ -11,9 +11,11 @@ import re
 import secrets
 import smtplib
 import ssl
+import threading
 import time
 import urllib.parse
 import urllib.request
+import uuid
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -48,6 +50,8 @@ _PG_AUTH_DDL = [
         exp_ms DOUBLE PRECISION NOT NULL
     )
     """,
+    "ALTER TABLE portal_users ADD COLUMN IF NOT EXISTS profile_customized INTEGER DEFAULT 0",
+    "CREATE INDEX IF NOT EXISTS idx_portal_users_email_lower ON portal_users (LOWER(email))",
 ]
 
 _FALLBACK_LOCAL_SECRET = hashlib.sha256(b"analytics_portal_secret_2026").hexdigest()
@@ -100,6 +104,7 @@ _PHONE_RE = re.compile(r"^\+[1-9]\d{7,14}$")
 _OTP_RE = re.compile(r"^\d{6}$")
 
 # Ephemeral anti-abuse stores (single-use challenge IDs, retry limits, send rate limiting)
+_AUTH_LOCK = threading.Lock()
 _USED_OTP_CHALLENGES: Dict[str, float] = {}
 _OTP_VERIFY_ATTEMPTS: Dict[str, int] = {}
 _OTP_SEND_WINDOW: Dict[str, List[float]] = {}
@@ -200,6 +205,7 @@ def _row_to_user(row: Dict[str, Any]) -> Dict[str, Any]:
         "authProvider": row.get("auth_provider") or "local",
         "avatar": row.get("avatar"),
         "passwordHash": row.get("password_hash") or "",
+        "profileCustomized": bool(row.get("profile_customized")),
         **({"phone": row["phone"]} if row.get("phone") else {}),
     }
 
@@ -212,7 +218,7 @@ def _normalize_role_for_user(u: Dict[str, Any]) -> str:
     return "student"
 
 
-def _load_users() -> Dict[str, Dict[str, Any]]:
+def _load_users_unlocked() -> Dict[str, Dict[str, Any]]:
     users = _default_users()
     if neon_db.is_enabled():
         neon_db.ensure_schema("auth", _PG_AUTH_DDL)
@@ -234,46 +240,96 @@ def _load_users() -> Dict[str, Dict[str, Any]]:
     return users
 
 
-def _save_users(users: Dict[str, Dict[str, Any]]) -> None:
+def _load_users() -> Dict[str, Dict[str, Any]]:
+    if neon_db.is_enabled():
+        return _load_users_unlocked()
+    with _AUTH_LOCK:
+        return _load_users_unlocked()
+
+
+def _upsert_user_neon(u: Dict[str, Any]) -> None:
+    uid = str(u.get("user_id") or "").strip()
+    if not uid or uid in {"demo_user", "admin"} or u.get("email") == "admin@portal.local":
+        return
+    neon_db.ensure_schema("auth", _PG_AUTH_DDL)
+    safe_role = _normalize_role_for_user(u)
+    u["role"] = safe_role
+    now_ms = int(time.time() * 1000)
+    neon_db.execute_write(
+        """
+        INSERT INTO portal_users (
+            user_id, email, name, role, department, auth_provider, avatar, password_hash, phone, updated_at, profile_customized
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+        ON CONFLICT (user_id) DO UPDATE SET
+            email = EXCLUDED.email,
+            name = EXCLUDED.name,
+            role = EXCLUDED.role,
+            department = EXCLUDED.department,
+            auth_provider = EXCLUDED.auth_provider,
+            avatar = EXCLUDED.avatar,
+            password_hash = CASE WHEN EXCLUDED.password_hash != '' THEN EXCLUDED.password_hash ELSE portal_users.password_hash END,
+            phone = COALESCE(EXCLUDED.phone, portal_users.phone),
+            updated_at = EXCLUDED.updated_at,
+            profile_customized = GREATEST(COALESCE(portal_users.profile_customized, 0), EXCLUDED.profile_customized)
+        """,
+        (
+            uid,
+            u.get("email", ""),
+            u.get("name", ""),
+            safe_role,
+            u.get("department", "Analytics"),
+            u.get("authProvider", "local"),
+            u.get("avatar"),
+            u.get("passwordHash", ""),
+            u.get("phone"),
+            now_ms,
+            1 if u.get("profileCustomized") else 0,
+        ),
+    )
+
+
+def _find_user(user_id: Optional[str] = None, email: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    clean_uid = str(user_id or "").strip()
+    clean_email = str(email or "").strip().lower()
+    if clean_uid in {"demo_user", "admin"} or clean_email == "admin@portal.local":
+        return None
     if neon_db.is_enabled():
         neon_db.ensure_schema("auth", _PG_AUTH_DDL)
-        now_ms = int(time.time() * 1000)
-        for uid, u in users.items():
-            if uid in {"demo_user", "admin"} or u.get("email") == "admin@portal.local":
-                continue
-            safe_role = _normalize_role_for_user(u)
-            u["role"] = safe_role
-            neon_db.execute_write(
-                """
-                INSERT INTO portal_users (
-                    user_id, email, name, role, department, auth_provider, avatar, password_hash, phone, updated_at
-                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-                ON CONFLICT (user_id) DO UPDATE SET
-                    email = EXCLUDED.email,
-                    name = EXCLUDED.name,
-                    role = EXCLUDED.role,
-                    department = EXCLUDED.department,
-                    auth_provider = EXCLUDED.auth_provider,
-                    avatar = EXCLUDED.avatar,
-                    password_hash = CASE WHEN EXCLUDED.password_hash != '' THEN EXCLUDED.password_hash ELSE portal_users.password_hash END,
-                    phone = COALESCE(EXCLUDED.phone, portal_users.phone),
-                    updated_at = EXCLUDED.updated_at
-                """,
-                (
-                    uid,
-                    u.get("email", ""),
-                    u.get("name", ""),
-                    safe_role,
-                    u.get("department", "Analytics"),
-                    u.get("authProvider", "local"),
-                    u.get("avatar"),
-                    u.get("passwordHash", ""),
-                    u.get("phone"),
-                    now_ms,
-                ),
-            )
-        return
+        row = None
+        if clean_uid:
+            row = neon_db.query_one("SELECT * FROM portal_users WHERE user_id = $1 LIMIT 1", [clean_uid])
+        if row is None and clean_email:
+            row = neon_db.query_one("SELECT * FROM portal_users WHERE LOWER(email) = $1 LIMIT 1", [clean_email])
+        if not row:
+            return None
+        u = _row_to_user(row)
+        if u["user_id"] in {"demo_user", "admin"} or str(u.get("email") or "").lower() == "admin@portal.local":
+            return None
+        u["role"] = _normalize_role_for_user(u)
+        return u
+    users = _load_users()
+    if clean_uid and clean_uid in users:
+        return users[clean_uid]
+    if clean_email:
+        return next((u for u in users.values() if str(u.get("email") or "").lower() == clean_email), None)
+    return None
 
+
+def _persist_user(u: Dict[str, Any]) -> None:
+    uid = str(u.get("user_id") or "").strip()
+    if not uid or uid in {"demo_user", "admin"} or u.get("email") == "admin@portal.local":
+        return
+    u["role"] = _normalize_role_for_user(u)
+    if neon_db.is_enabled():
+        _upsert_user_neon(u)
+        return
+    with _AUTH_LOCK:
+        users = _load_users_unlocked()
+        users[uid] = u
+        _save_users_unlocked(users)
+
+
+def _save_users_unlocked(users: Dict[str, Dict[str, Any]]) -> None:
     try:
         sanitized = {}
         for uid, u in users.items():
@@ -282,9 +338,20 @@ def _save_users(users: Dict[str, Dict[str, Any]]) -> None:
             u["role"] = _normalize_role_for_user(u)
             sanitized[uid] = u
         USERS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        USERS_FILE.write_text(json.dumps(sanitized, indent=2), encoding="utf-8")
+        tmp_path = USERS_FILE.with_name(f".{USERS_FILE.name}.{uuid.uuid4().hex[:8]}.tmp")
+        tmp_path.write_text(json.dumps(sanitized, indent=2), encoding="utf-8")
+        os.replace(tmp_path, USERS_FILE)
     except OSError:
         pass
+
+
+def _save_users(users: Dict[str, Dict[str, Any]]) -> None:
+    if neon_db.is_enabled():
+        for u in users.values():
+            _upsert_user_neon(u)
+        return
+    with _AUTH_LOCK:
+        _save_users_unlocked(users)
 
 
 def get_google_client_id() -> Optional[str]:
@@ -327,22 +394,27 @@ def set_google_client_id(client_id: Optional[str]) -> Optional[str]:
 
 
 def _is_challenge_used(cid: str, now_ms: float) -> bool:
-    for k, exp_v in list(_USED_OTP_CHALLENGES.items()):
-        if now_ms > exp_v:
-            _USED_OTP_CHALLENGES.pop(k, None)
-    if cid in _USED_OTP_CHALLENGES:
-        return True
+    with _AUTH_LOCK:
+        for k, exp_v in list(_USED_OTP_CHALLENGES.items()):
+            if now_ms > exp_v:
+                _USED_OTP_CHALLENGES.pop(k, None)
+        if cid in _USED_OTP_CHALLENGES:
+            return True
     if neon_db.is_enabled():
         neon_db.ensure_schema("auth", _PG_AUTH_DDL)
-        neon_db.execute_write("DELETE FROM used_otp_challenges WHERE exp_ms < $1", [now_ms])
-        row = neon_db.query_one("SELECT cid FROM used_otp_challenges WHERE cid = $1", [cid])
+        row = neon_db.query_one("SELECT exp_ms FROM used_otp_challenges WHERE cid = $1 LIMIT 1", [cid])
+        if row is not None and float(row.get("exp_ms") or 0) >= now_ms:
+            return True
+        if secrets.randbelow(20) == 0:
+            neon_db.execute_write("DELETE FROM used_otp_challenges WHERE exp_ms < $1", [now_ms])
         return row is not None
     return False
 
 
 def _mark_challenge_used(cid: str, exp_ms: float) -> None:
-    _USED_OTP_CHALLENGES[cid] = exp_ms
-    _OTP_VERIFY_ATTEMPTS.pop(cid, None)
+    with _AUTH_LOCK:
+        _USED_OTP_CHALLENGES[cid] = exp_ms
+        _OTP_VERIFY_ATTEMPTS.pop(cid, None)
     if neon_db.is_enabled():
         neon_db.ensure_schema("auth", _PG_AUTH_DDL)
         neon_db.execute_write(
@@ -352,6 +424,16 @@ def _mark_challenge_used(cid: str, exp_ms: float) -> None:
             """,
             (cid, float(exp_ms)),
         )
+
+
+def _check_and_record_otp_send(rl_key: str, now_s: float) -> None:
+    with _AUTH_LOCK:
+        recent = [ts for ts in _OTP_SEND_WINDOW.get(rl_key, []) if now_s - ts < _OTP_WINDOW_SECONDS]
+        if len(recent) >= _MAX_OTP_SENDS_PER_WINDOW:
+            _OTP_SEND_WINDOW[rl_key] = recent
+            raise RateLimitError("Too many OTP requests for this recipient. Please wait 5 minutes before trying again.")
+        recent.append(now_s)
+        _OTP_SEND_WINDOW[rl_key] = recent
 
 
 def build_session_response(user: Dict[str, Any], extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -387,13 +469,7 @@ def authenticate_local(identifier: str, password: str) -> Optional[Dict[str, Any
     pwd = str(password or "")
     if not clean or not pwd or not pwd.strip():
         return None
-    users = _load_users()
-    user = users.get(clean)
-    if not user:
-        for u in users.values():
-            if u.get("email", "").lower() == clean.lower():
-                user = u
-                break
+    user = _find_user(user_id=clean, email=clean.lower())
     if not user or not user.get("passwordHash") or not _verify_password(pwd, user.get("passwordHash", "")):
         return None
     return build_session_response(user)
@@ -416,12 +492,10 @@ def register_local(user_id: str, email: str, name: str, password: str, departmen
     if clean_email == get_admin_email():
         raise ValueError("This administrator email requires Email OTP or Google verification.")
 
-    users = _load_users()
-    if clean_id in users:
+    if _find_user(user_id=clean_id) is not None:
         raise ValueError("User ID already exists.")
-    for u in users.values():
-        if u.get("email", "").lower() == clean_email:
-            raise ValueError("Email already registered.")
+    if _find_user(email=clean_email) is not None:
+        raise ValueError("Email already registered.")
     user = {
         "user_id": clean_id,
         "email": clean_email,
@@ -432,8 +506,7 @@ def register_local(user_id: str, email: str, name: str, password: str, departmen
         "avatar": None,
         "passwordHash": _hash_password(pwd),
     }
-    users[clean_id] = user
-    _save_users(users)
+    _persist_user(user)
     return build_session_response(user)
 
 
@@ -661,11 +734,7 @@ def request_google_otp(
 
     now_s = time.time()
     rl_key = f"{client_ip}:{clean_email}"
-    recent = [ts for ts in _OTP_SEND_WINDOW.get(rl_key, []) if now_s - ts < _OTP_WINDOW_SECONDS]
-    if len(recent) >= _MAX_OTP_SENDS_PER_WINDOW:
-        raise RateLimitError("Too many OTP requests for this email. Please wait 5 minutes before trying again.")
-    recent.append(now_s)
-    _OTP_SEND_WINDOW[rl_key] = recent
+    _check_and_record_otp_send(rl_key, now_s)
 
     otp_code = f"{secrets.randbelow(1_000_000):06d}"
     _send_otp_email(clean_email, otp_code, clean_name)
@@ -708,11 +777,7 @@ def request_phone_otp(phone: str, name: Optional[str] = None, client_ip: str = "
 
     now_s = time.time()
     rl_key = f"{client_ip}:{clean_phone}"
-    recent = [ts for ts in _OTP_SEND_WINDOW.get(rl_key, []) if now_s - ts < _OTP_WINDOW_SECONDS]
-    if len(recent) >= _MAX_OTP_SENDS_PER_WINDOW:
-        raise RateLimitError("Too many SMS OTP requests for this phone number. Please wait 5 minutes.")
-    recent.append(now_s)
-    _OTP_SEND_WINDOW[rl_key] = recent
+    _check_and_record_otp_send(rl_key, now_s)
 
     otp_code = f"{secrets.randbelow(1_000_000):06d}"
     remote_verify = _send_sms_otp(clean_phone, otp_code)
@@ -774,7 +839,8 @@ def verify_phone_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
     if not parsed.get("exp") or now_ms > float(parsed["exp"]):
         raise PermissionError("This OTP code has expired.")
 
-    attempts = _OTP_VERIFY_ATTEMPTS.get(cid, 0)
+    with _AUTH_LOCK:
+        attempts = _OTP_VERIFY_ATTEMPTS.get(cid, 0)
     if attempts >= _MAX_OTP_VERIFY_ATTEMPTS:
         _mark_challenge_used(cid, float(parsed["exp"]))
         raise RateLimitError("Too many incorrect OTP attempts.")
@@ -791,7 +857,8 @@ def verify_phone_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
         with urllib.request.urlopen(req, timeout=12) as resp:
             check_data = json.loads(resp.read().decode("utf-8"))
         if check_data.get("status") != "approved":
-            _OTP_VERIFY_ATTEMPTS[cid] = attempts + 1
+            with _AUTH_LOCK:
+                _OTP_VERIFY_ATTEMPTS[cid] = _OTP_VERIFY_ATTEMPTS.get(cid, 0) + 1
             raise PermissionError("Incorrect SMS verification code.")
     else:
         expected_digest = hmac.new(
@@ -800,17 +867,17 @@ def verify_phone_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
             hashlib.sha256,
         ).hexdigest()
         if not hmac.compare_digest(expected_digest, str(parsed.get("digest") or "")):
-            _OTP_VERIFY_ATTEMPTS[cid] = attempts + 1
-            remaining = _MAX_OTP_VERIFY_ATTEMPTS - _OTP_VERIFY_ATTEMPTS[cid]
+            with _AUTH_LOCK:
+                _OTP_VERIFY_ATTEMPTS[cid] = _OTP_VERIFY_ATTEMPTS.get(cid, 0) + 1
+                remaining = max(0, _MAX_OTP_VERIFY_ATTEMPTS - _OTP_VERIFY_ATTEMPTS[cid])
             raise PermissionError(f"Incorrect verification code. {remaining} attempt(s) remaining.")
 
     _mark_challenge_used(cid, float(parsed["exp"]))
 
     clean_name = str(parsed.get("name") or f"User {phone[-4:]}")
     pseudo_email = f"phone_{re.sub(r'[^0-9]', '', phone)}@phone.local"
-    users = _load_users()
     uid = f"phone_{re.sub(r'[^0-9]', '', phone)[-10:]}"
-    existing = users.get(uid)
+    existing = _find_user(user_id=uid, email=pseudo_email)
     if not existing:
         existing = {
             "user_id": uid,
@@ -823,8 +890,7 @@ def verify_phone_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
             "avatar": None,
             "passwordHash": "",
         }
-        users[uid] = existing
-        _save_users(users)
+        _persist_user(existing)
     return build_session_response(existing, extra={"otp_verified": True})
 
 
@@ -861,7 +927,8 @@ def verify_google_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
     if not parsed.get("exp") or now_ms > float(parsed["exp"]):
         raise PermissionError("This OTP code has expired. Please request a new code.")
 
-    attempts = _OTP_VERIFY_ATTEMPTS.get(cid, 0)
+    with _AUTH_LOCK:
+        attempts = _OTP_VERIFY_ATTEMPTS.get(cid, 0)
     if attempts >= _MAX_OTP_VERIFY_ATTEMPTS:
         _mark_challenge_used(cid, float(parsed["exp"]))
         raise RateLimitError("Too many incorrect OTP attempts. Please request a new verification code.")
@@ -874,8 +941,9 @@ def verify_google_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
     ).hexdigest()
 
     if not hmac.compare_digest(expected_digest, str(parsed.get("digest") or "")):
-        _OTP_VERIFY_ATTEMPTS[cid] = attempts + 1
-        remaining = _MAX_OTP_VERIFY_ATTEMPTS - _OTP_VERIFY_ATTEMPTS[cid]
+        with _AUTH_LOCK:
+            _OTP_VERIFY_ATTEMPTS[cid] = _OTP_VERIFY_ATTEMPTS.get(cid, 0) + 1
+            remaining = max(0, _MAX_OTP_VERIFY_ATTEMPTS - _OTP_VERIFY_ATTEMPTS[cid])
         raise PermissionError(f"Incorrect verification code. {remaining} attempt(s) remaining.")
 
     # Mark single-use challenge consumed
@@ -885,8 +953,7 @@ def verify_google_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
     profile_pic = parsed.get("picture")
     profile_sub = parsed.get("sub")
 
-    users = _load_users()
-    existing = next((u for u in users.values() if u.get("email", "").lower() == email), None)
+    existing = _find_user(email=email)
     provider_val = str(parsed.get("provider") or ("google" if parsed.get("kind") == "gmail_otp" else "email"))
     is_admin = email == get_admin_email() and provider_val in {"email", "google"}
     if not existing:
@@ -902,8 +969,7 @@ def verify_google_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
             "avatar": profile_pic,
             "passwordHash": "",
         }
-        users[uid] = existing
-        _save_users(users)
+        _persist_user(existing)
     else:
         changed = False
         target_role = "admin" if is_admin else "student"
@@ -923,7 +989,7 @@ def verify_google_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
             existing["avatar"] = profile_pic
             changed = True
         if changed:
-            _save_users(users)
+            _persist_user(existing)
 
     return build_session_response(existing, extra={"otp_verified": True})
 
@@ -956,10 +1022,9 @@ def _validate_profile_avatar(raw_avatar: Optional[str]) -> Optional[str]:
 
 
 def get_user_profile_dict(decoded_user: Dict[str, Any]) -> Dict[str, Any]:
-    users = _load_users()
     uid = str(decoded_user.get("user_id") or "")
     email = str(decoded_user.get("email") or "").lower()
-    rec = users.get(uid) or next((u for u in users.values() if u.get("email", "").lower() == email), None)
+    rec = _find_user(user_id=uid, email=email)
     base = {k: v for k, v in decoded_user.items() if k != "exp"}
     if rec:
         base.update({
@@ -983,9 +1048,8 @@ def update_user_profile(
     if not uid:
         raise PermissionError("Invalid authenticated user.")
 
-    users = _load_users()
     email = str(decoded_user.get("email") or "").strip().lower()
-    rec = users.get(uid) or next((u for u in users.values() if u.get("email", "").lower() == email), None)
+    rec = _find_user(user_id=uid, email=email)
     if not rec:
         rec = {
             "user_id": uid,
@@ -998,7 +1062,6 @@ def update_user_profile(
             "passwordHash": "",
             "phone": decoded_user.get("phone") or "",
         }
-        users[uid] = rec
 
     if name is not None:
         clean_name = re.sub(r"[<>\r\n]", "", str(name).strip())[:64]
@@ -1022,5 +1085,5 @@ def update_user_profile(
         rec["avatar"] = _validate_profile_avatar(avatar)
 
     rec["role"] = _normalize_role_for_user(rec)
-    _save_users(users)
+    _persist_user(rec)
     return build_session_response(rec, extra={"profile_updated": True})
