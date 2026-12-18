@@ -26,11 +26,14 @@ _PG_PRED_DDL = [
         fail_probability DOUBLE PRECISION NOT NULL,
         risk_category TEXT NOT NULL,
         model_used TEXT NOT NULL,
-        input_features_json TEXT
+        input_features_json TEXT,
+        owner_user_id TEXT NOT NULL DEFAULT ''
     )
     """,
+    "ALTER TABLE predictions_history ADD COLUMN IF NOT EXISTS owner_user_id TEXT NOT NULL DEFAULT ''",
     "CREATE INDEX IF NOT EXISTS idx_pg_student_ref ON predictions_history(student_ref_id)",
     "CREATE INDEX IF NOT EXISTS idx_pg_risk_category ON predictions_history(risk_category)",
+    "CREATE INDEX IF NOT EXISTS idx_pg_pred_owner ON predictions_history(owner_user_id)",
 ]
 
 _PRED_COLUMNS = [
@@ -44,6 +47,7 @@ _PRED_COLUMNS = [
     "risk_category",
     "model_used",
     "input_features_json",
+    "owner_user_id",
 ]
 
 
@@ -67,7 +71,7 @@ def get_db_connection() -> sqlite3.Connection:
 
 
 def init_db(conn: sqlite3.Connection):
-    """Initializes the predictions table if not exists."""
+    """Initializes the predictions table and applies non-destructive ownership migration."""
     cursor = conn.cursor()
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS predictions_history (
@@ -80,11 +84,16 @@ def init_db(conn: sqlite3.Connection):
             fail_probability REAL NOT NULL,
             risk_category TEXT NOT NULL,
             model_used TEXT NOT NULL,
-            input_features_json TEXT
+            input_features_json TEXT,
+            owner_user_id TEXT NOT NULL DEFAULT ''
         )
     """)
+    cols = {row[1] for row in cursor.execute("PRAGMA table_info(predictions_history)").fetchall()}
+    if "owner_user_id" not in cols:
+        cursor.execute("ALTER TABLE predictions_history ADD COLUMN owner_user_id TEXT NOT NULL DEFAULT ''")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_student_ref ON predictions_history(student_ref_id)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_risk_category ON predictions_history(risk_category)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_pred_owner ON predictions_history(owner_user_id)")
     conn.commit()
 
 
@@ -97,11 +106,13 @@ def save_prediction(
     risk_category: str,
     model_used: str,
     input_features: Dict[str, Any],
+    owner_user_id: str = "",
 ) -> int:
     """Saves an individual prediction record into Neon Postgres (if configured) or SQLite."""
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     features_json = json.dumps(input_features)
     pass_int = 1 if predicted_pass else 0
+    clean_owner = str(owner_user_id or "").strip()[:64]
 
     if neon_db.is_enabled():
         neon_db.ensure_schema("predictions", _PG_PRED_DDL)
@@ -109,8 +120,9 @@ def save_prediction(
             """
             INSERT INTO predictions_history (
                 timestamp, student_ref_id, prediction_mode, predicted_grade,
-                predicted_pass, fail_probability, risk_category, model_used, input_features_json
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                predicted_pass, fail_probability, risk_category, model_used,
+                input_features_json, owner_user_id
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
             RETURNING id
             """,
             (
@@ -123,6 +135,7 @@ def save_prediction(
                 risk_category,
                 model_used,
                 features_json,
+                clean_owner,
             ),
         )
         return int(row["id"]) if row and row.get("id") is not None else 0
@@ -134,8 +147,9 @@ def save_prediction(
             """
             INSERT INTO predictions_history (
                 timestamp, student_ref_id, prediction_mode, predicted_grade,
-                predicted_pass, fail_probability, risk_category, model_used, input_features_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                predicted_pass, fail_probability, risk_category, model_used,
+                input_features_json, owner_user_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 now_str,
@@ -147,6 +161,7 @@ def save_prediction(
                 risk_category,
                 model_used,
                 features_json,
+                clean_owner,
             ),
         )
         conn.commit()
@@ -158,14 +173,24 @@ def save_prediction(
 def get_all_predictions(
     search_query: Optional[str] = None,
     risk_filter: Optional[str] = None,
+    owner_user_id: Optional[str] = None,
+    is_admin: bool = False,
 ):
-    """Retrieves prediction history with optional search by reference ID and risk filter."""
+    """Retrieves prediction history scoped strictly to owner_user_id unless caller is verified admin."""
     import pandas as pd
+
+    enforce_owner = owner_user_id is not None and not is_admin
+    clean_owner = str(owner_user_id or "").strip()[:64]
+    if enforce_owner and not clean_owner:
+        return pd.DataFrame(columns=_PRED_COLUMNS)
 
     if neon_db.is_enabled():
         neon_db.ensure_schema("predictions", _PG_PRED_DDL)
         clauses = ["1=1"]
         params = []
+        if enforce_owner:
+            params.append(clean_owner)
+            clauses.append(f"owner_user_id = ${len(params)}")
         if search_query:
             params.append(f"%{search_query.strip()}%")
             clauses.append(f"student_ref_id ILIKE ${len(params)}")
@@ -180,6 +205,10 @@ def get_all_predictions(
     try:
         query = "SELECT * FROM predictions_history WHERE 1=1"
         params = []
+
+        if enforce_owner:
+            query += " AND owner_user_id = ?"
+            params.append(clean_owner)
 
         if search_query:
             query += " AND student_ref_id LIKE ?"
@@ -196,48 +225,82 @@ def get_all_predictions(
         conn.close()
 
 
-def count_predictions() -> int:
-    """Fast count of saved predictions without importing pandas."""
+def count_predictions(owner_user_id: Optional[str] = None, is_admin: bool = False) -> int:
+    """Fast count of saved predictions scoped to owner_user_id unless admin, without importing pandas."""
+    enforce_owner = owner_user_id is not None and not is_admin
+    clean_owner = str(owner_user_id or "").strip()[:64]
+    if enforce_owner and not clean_owner:
+        return 0
+
     if neon_db.is_enabled():
         neon_db.ensure_schema("predictions", _PG_PRED_DDL)
-        row = neon_db.query_one("SELECT COUNT(*)::int AS cnt FROM predictions_history", [])
+        if enforce_owner:
+            row = neon_db.query_one("SELECT COUNT(*)::int AS cnt FROM predictions_history WHERE owner_user_id = $1", [clean_owner])
+        else:
+            row = neon_db.query_one("SELECT COUNT(*)::int AS cnt FROM predictions_history", [])
         return int(row["cnt"]) if row and row.get("cnt") is not None else 0
 
     conn = get_db_connection()
     try:
         cursor = conn.cursor()
-        row = cursor.execute("SELECT COUNT(*) FROM predictions_history").fetchone()
+        if enforce_owner:
+            row = cursor.execute("SELECT COUNT(*) FROM predictions_history WHERE owner_user_id = ?", (clean_owner,)).fetchone()
+        else:
+            row = cursor.execute("SELECT COUNT(*) FROM predictions_history").fetchone()
         return int(row[0]) if row else 0
     finally:
         conn.close()
 
 
-def delete_prediction(record_id: int) -> bool:
-    """Deletes a specific prediction record by its primary ID."""
+def delete_prediction(record_id: int, owner_user_id: Optional[str] = None, is_admin: bool = False) -> bool:
+    """Deletes a specific prediction record strictly owned by owner_user_id (or any record if admin)."""
+    enforce_owner = owner_user_id is not None and not is_admin
+    clean_owner = str(owner_user_id or "").strip()[:64]
+    if enforce_owner and not clean_owner:
+        return False
+
     if neon_db.is_enabled():
         neon_db.ensure_schema("predictions", _PG_PRED_DDL)
+        if enforce_owner:
+            return neon_db.execute_write(
+                "DELETE FROM predictions_history WHERE id = $1 AND owner_user_id = $2",
+                [int(record_id), clean_owner],
+            ) > 0
         return neon_db.execute_write("DELETE FROM predictions_history WHERE id = $1", [int(record_id)]) > 0
 
     conn = get_db_connection()
     try:
         cursor = conn.cursor()
-        cursor.execute("DELETE FROM predictions_history WHERE id = ?", (record_id,))
+        if enforce_owner:
+            cursor.execute("DELETE FROM predictions_history WHERE id = ? AND owner_user_id = ?", (record_id, clean_owner))
+        else:
+            cursor.execute("DELETE FROM predictions_history WHERE id = ?", (record_id,))
         conn.commit()
         return cursor.rowcount > 0
     finally:
         conn.close()
 
 
-def clear_all_predictions() -> int:
-    """Clears all records from the predictions table."""
+def clear_all_predictions(owner_user_id: Optional[str] = None, is_admin: bool = False) -> int:
+    """Clears prediction records owned by owner_user_id (or all records strictly for verified admin)."""
+    enforce_owner = owner_user_id is not None and not is_admin
+    clean_owner = str(owner_user_id or "").strip()[:64]
+    if enforce_owner and not clean_owner:
+        return 0
+
     if neon_db.is_enabled():
         neon_db.ensure_schema("predictions", _PG_PRED_DDL)
+        if enforce_owner:
+            return neon_db.execute_write("DELETE FROM predictions_history WHERE owner_user_id = $1", [clean_owner])
         return neon_db.execute_write("DELETE FROM predictions_history")
 
     conn = get_db_connection()
     try:
         cursor = conn.cursor()
-        cursor.execute("DELETE FROM predictions_history")
+        if enforce_owner:
+            cursor.execute("DELETE FROM predictions_history WHERE owner_user_id = ?", (clean_owner,))
+        else:
+            cursor.execute("DELETE FROM predictions_history")
         count = cursor.rowcount
         conn.commit()
         return count

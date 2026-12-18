@@ -178,12 +178,17 @@ def train_all_classifiers(
 
 
 def save_classification_model(model_bundle: Dict[str, Any], filepath: Path) -> str:
-    """Serializes classification model bundle using joblib."""
+    """Serializes classification model bundle using joblib with HMAC integrity signature."""
+    from modules.model_store import sign_model_file
     filepath.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(model_bundle, filepath)
+    sign_model_file(filepath)
     return str(filepath)
 
 
 def load_classification_model(filepath: Path) -> Dict[str, Any]:
-    """Deserializes saved classification model bundle."""
+    """Verifies HMAC signature before deserializing saved classification model bundle."""
+    from modules.model_store import verify_model_file
+    if not verify_model_file(filepath):
+        raise ValueError("Model integrity verification failed: missing or invalid HMAC signature.")
     return joblib.load(filepath)

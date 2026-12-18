@@ -5,6 +5,8 @@ Matches the Node/Express /api/auth/* contract identically so both local MERN and
 import base64
 import hashlib
 import hmac
+import html
+import ipaddress
 import json
 import os
 import re
@@ -50,14 +52,33 @@ _PG_AUTH_DDL = [
         exp_ms DOUBLE PRECISION NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS rate_limits (
+        bucket_key TEXT PRIMARY KEY,
+        count INTEGER NOT NULL,
+        window_start DOUBLE PRECISION NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS revoked_tokens (
+        jti TEXT PRIMARY KEY,
+        exp_ms DOUBLE PRECISION NOT NULL
+    )
+    """,
     "ALTER TABLE portal_users ADD COLUMN IF NOT EXISTS profile_customized INTEGER DEFAULT 0",
     "CREATE INDEX IF NOT EXISTS idx_portal_users_email_lower ON portal_users (LOWER(email))",
 ]
 
-_FALLBACK_LOCAL_SECRET = hashlib.sha256(b"analytics_portal_secret_2026").hexdigest()
+# CSPRNG ephemeral secret for offline local dev only; serverless/production fails closed if AUTH_SECRET is unset.
+_EPHEMERAL_DEV_SECRET = secrets.token_hex(32)
 
 
 DEFAULT_PORTAL_ADMIN_EMAIL = "shreyasgoyal2007work@gmail.com"
+
+
+def is_password_auth_enabled() -> bool:
+    """Password register/login endpoints are disabled by default (OTP-only portal)."""
+    return os.environ.get("ENABLE_PASSWORD_AUTH", "").strip().lower() in {"1", "true", "yes"}
 
 
 def get_admin_email() -> str:
@@ -89,10 +110,14 @@ def is_admin_user(user: Optional[Dict[str, Any]]) -> bool:
 
 
 def _get_token_secret() -> str:
-    env_sec = os.environ.get("AUTH_SECRET")
-    if env_sec and env_sec.strip():
-        return env_sec.strip()
-    return _FALLBACK_LOCAL_SECRET
+    env_sec = (os.environ.get("AUTH_SECRET") or "").strip()
+    if env_sec:
+        if config.IS_SERVERLESS and len(env_sec) < 16:
+            raise RuntimeError("AUTH_SECRET must be at least 16 characters in production.")
+        return env_sec
+    if config.IS_SERVERLESS:
+        raise RuntimeError("AUTH_SECRET environment variable must be configured in serverless production.")
+    return _EPHEMERAL_DEV_SECRET
 
 
 USERS_FILE = (config.RUNTIME_DIR / "users.json") if config.IS_SERVERLESS else (config.BASE_DIR / "server" / "data" / "py_users.json")
@@ -103,12 +128,15 @@ _UID_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
 _PHONE_RE = re.compile(r"^\+[1-9]\d{7,14}$")
 _OTP_RE = re.compile(r"^\d{6}$")
 
-# Ephemeral anti-abuse stores (single-use challenge IDs, retry limits, send rate limiting)
+# Anti-abuse stores (in-memory fallback + globally synchronized Neon Postgres tables)
 _AUTH_LOCK = threading.Lock()
 _USED_OTP_CHALLENGES: Dict[str, float] = {}
+_REVOKED_TOKENS: Dict[str, float] = {}
 _OTP_VERIFY_ATTEMPTS: Dict[str, int] = {}
 _OTP_SEND_WINDOW: Dict[str, List[float]] = {}
 _MAX_OTP_SENDS_PER_WINDOW = 5
+_MAX_OTP_IP_SENDS_PER_WINDOW = 15
+_MAX_LOGIN_ATTEMPTS_PER_WINDOW = 5
 _OTP_WINDOW_SECONDS = 300
 _OTP_TTL_SECONDS = 300
 _MAX_OTP_VERIFY_ATTEMPTS = 5
@@ -163,6 +191,48 @@ def sign_payload(payload: Dict[str, Any]) -> str:
     return f"{b64}.{sig}"
 
 
+def _is_token_revoked(jti: str, now_ms: float) -> bool:
+    if not jti:
+        return False
+    with _AUTH_LOCK:
+        for k, exp_v in list(_REVOKED_TOKENS.items()):
+            if now_ms > exp_v:
+                _REVOKED_TOKENS.pop(k, None)
+        if jti in _REVOKED_TOKENS:
+            return True
+    if neon_db.is_enabled():
+        neon_db.ensure_schema("auth", _PG_AUTH_DDL)
+        row = neon_db.query_one("SELECT exp_ms FROM revoked_tokens WHERE jti = $1 LIMIT 1", [jti])
+        if row is not None and float(row.get("exp_ms") or 0) >= now_ms:
+            return True
+        if secrets.randbelow(25) == 0:
+            neon_db.execute_write("DELETE FROM revoked_tokens WHERE exp_ms < $1", [now_ms])
+    return False
+
+
+def revoke_token(token: Optional[str]) -> bool:
+    """Revokes an issued session JWT globally across memory and Neon Postgres."""
+    decoded = verify_token(token)
+    if not decoded:
+        return False
+    jti = str(decoded.get("jti") or "").strip()
+    if not jti:
+        return False
+    exp_ms = float(decoded.get("exp") or (time.time() * 1000 + 86_400_000))
+    with _AUTH_LOCK:
+        _REVOKED_TOKENS[jti] = exp_ms
+    if neon_db.is_enabled():
+        neon_db.ensure_schema("auth", _PG_AUTH_DDL)
+        neon_db.execute_write(
+            """
+            INSERT INTO revoked_tokens (jti, exp_ms) VALUES ($1, $2)
+            ON CONFLICT (jti) DO UPDATE SET exp_ms = EXCLUDED.exp_ms
+            """,
+            (jti, exp_ms),
+        )
+    return True
+
+
 def verify_token(token: Optional[str]) -> Optional[Dict[str, Any]]:
     if not token or not isinstance(token, str) or "." not in token:
         return None
@@ -180,7 +250,10 @@ def verify_token(token: Optional[str]) -> Optional[Dict[str, Any]]:
             return None
         if not parsed.get("user_id"):
             return None
-        if parsed.get("exp") and time.time() * 1000 > float(parsed["exp"]):
+        now_ms = time.time() * 1000
+        if parsed.get("exp") and now_ms > float(parsed["exp"]):
+            return None
+        if parsed.get("jti") and _is_token_revoked(str(parsed["jti"]), now_ms):
             return None
         # Clamp admin privileges strictly to verified portal administrator email
         if parsed.get("role") == "admin" and not is_admin_user(parsed):
@@ -411,29 +484,76 @@ def _is_challenge_used(cid: str, now_ms: float) -> bool:
     return False
 
 
-def _mark_challenge_used(cid: str, exp_ms: float) -> None:
+def _mark_challenge_used(cid: str, exp_ms: float) -> bool:
+    """Atomically consumes a single-use OTP challenge ID. Returns False if already consumed."""
     with _AUTH_LOCK:
+        if cid in _USED_OTP_CHALLENGES:
+            return False
         _USED_OTP_CHALLENGES[cid] = exp_ms
         _OTP_VERIFY_ATTEMPTS.pop(cid, None)
     if neon_db.is_enabled():
         neon_db.ensure_schema("auth", _PG_AUTH_DDL)
-        neon_db.execute_write(
+        row = neon_db.query_one(
             """
             INSERT INTO used_otp_challenges (cid, exp_ms) VALUES ($1, $2)
-            ON CONFLICT (cid) DO UPDATE SET exp_ms = EXCLUDED.exp_ms
+            ON CONFLICT (cid) DO NOTHING
+            RETURNING cid
             """,
             (cid, float(exp_ms)),
         )
+        return row is not None
+    return True
 
 
-def _check_and_record_otp_send(rl_key: str, now_s: float) -> None:
+def _check_and_increment_limit(bucket_key: str, max_count: int, window_seconds: int = _OTP_WINDOW_SECONDS) -> int:
+    """Atomically increments a rate-limit counter in Neon Postgres (global across containers) or memory."""
+    now_s = time.time()
+    if neon_db.is_enabled():
+        neon_db.ensure_schema("auth", _PG_AUTH_DDL)
+        row = neon_db.query_one(
+            """
+            INSERT INTO rate_limits (bucket_key, count, window_start) VALUES ($1, 1, $2)
+            ON CONFLICT (bucket_key) DO UPDATE SET
+                count = CASE WHEN rate_limits.window_start + $3 <= $2 THEN 1 ELSE rate_limits.count + 1 END,
+                window_start = CASE WHEN rate_limits.window_start + $3 <= $2 THEN $2 ELSE rate_limits.window_start END
+            RETURNING count
+            """,
+            (bucket_key[:160], float(now_s), float(window_seconds)),
+        )
+        return int(row["count"]) if row and row.get("count") is not None else 1
+
     with _AUTH_LOCK:
-        recent = [ts for ts in _OTP_SEND_WINDOW.get(rl_key, []) if now_s - ts < _OTP_WINDOW_SECONDS]
-        if len(recent) >= _MAX_OTP_SENDS_PER_WINDOW:
-            _OTP_SEND_WINDOW[rl_key] = recent
-            raise RateLimitError("Too many OTP requests for this recipient. Please wait 5 minutes before trying again.")
+        recent = [ts for ts in _OTP_SEND_WINDOW.get(bucket_key, []) if now_s - ts < window_seconds]
         recent.append(now_s)
-        _OTP_SEND_WINDOW[rl_key] = recent
+        _OTP_SEND_WINDOW[bucket_key] = recent
+        return len(recent)
+
+
+def _check_and_record_otp_send(rl_key: str, now_s: float, client_ip: str = "global") -> None:
+    if _check_and_increment_limit(f"otp_send:{rl_key}", _MAX_OTP_SENDS_PER_WINDOW, _OTP_WINDOW_SECONDS) > _MAX_OTP_SENDS_PER_WINDOW:
+        raise RateLimitError("Too many OTP requests for this recipient. Please wait 5 minutes before trying again.")
+    if client_ip and client_ip != "global":
+        if _check_and_increment_limit(f"otp_ip:{client_ip}", _MAX_OTP_IP_SENDS_PER_WINDOW, _OTP_WINDOW_SECONDS) > _MAX_OTP_IP_SENDS_PER_WINDOW:
+            raise RateLimitError("Too many OTP requests from this network. Please wait 5 minutes before trying again.")
+
+
+def _get_otp_attempt_count(cid: str) -> int:
+    if neon_db.is_enabled():
+        neon_db.ensure_schema("auth", _PG_AUTH_DDL)
+        row = neon_db.query_one("SELECT count, window_start FROM rate_limits WHERE bucket_key = $1 LIMIT 1", [f"otp_try:{cid}"])
+        if row and (time.time() - float(row.get("window_start") or 0)) < _OTP_TTL_SECONDS:
+            return int(row.get("count") or 0)
+        return 0
+    with _AUTH_LOCK:
+        return _OTP_VERIFY_ATTEMPTS.get(cid, 0)
+
+
+def _record_failed_otp_attempt(cid: str) -> int:
+    if neon_db.is_enabled():
+        return _check_and_increment_limit(f"otp_try:{cid}", _MAX_OTP_VERIFY_ATTEMPTS, _OTP_TTL_SECONDS)
+    with _AUTH_LOCK:
+        _OTP_VERIFY_ATTEMPTS[cid] = _OTP_VERIFY_ATTEMPTS.get(cid, 0) + 1
+        return _OTP_VERIFY_ATTEMPTS[cid]
 
 
 def build_session_response(user: Dict[str, Any], extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -442,6 +562,7 @@ def build_session_response(user: Dict[str, Any], extra: Optional[Dict[str, Any]]
     # Keep large base64 avatars out of Bearer JWT headers (prevents 431 header overflow); hydrate via /api/auth/me & profile
     jwt_avatar = raw_avatar if (isinstance(raw_avatar, str) and raw_avatar.startswith("https://") and len(raw_avatar) < 400) else None
     payload = {
+        "jti": secrets.token_hex(12),
         "user_id": user["user_id"],
         "email": user["email"],
         "name": user["name"],
@@ -452,7 +573,7 @@ def build_session_response(user: Dict[str, Any], extra: Optional[Dict[str, Any]]
         "avatar": jwt_avatar,
         "exp": int(time.time() * 1000) + 24 * 60 * 60 * 1000,
     }
-    user_out = {k: v for k, v in payload.items() if k != "exp"}
+    user_out = {k: v for k, v in payload.items() if k not in {"exp", "jti"}}
     user_out["avatar"] = raw_avatar
     res: Dict[str, Any] = {
         "success": True,
@@ -464,11 +585,13 @@ def build_session_response(user: Dict[str, Any], extra: Optional[Dict[str, Any]]
     return res
 
 
-def authenticate_local(identifier: str, password: str) -> Optional[Dict[str, Any]]:
+def authenticate_local(identifier: str, password: str, client_ip: str = "global") -> Optional[Dict[str, Any]]:
     clean = str(identifier or "").strip()
     pwd = str(password or "")
     if not clean or not pwd or not pwd.strip():
         return None
+    if _check_and_increment_limit(f"login_try:{client_ip}:{clean.lower()[:48]}", _MAX_LOGIN_ATTEMPTS_PER_WINDOW, _OTP_WINDOW_SECONDS) > _MAX_LOGIN_ATTEMPTS_PER_WINDOW:
+        raise RateLimitError("Too many login attempts. Please wait 5 minutes before trying again.")
     user = _find_user(user_id=clean, email=clean.lower())
     if not user or not user.get("passwordHash") or not _verify_password(pwd, user.get("passwordHash", "")):
         return None
@@ -487,8 +610,8 @@ def register_local(user_id: str, email: str, name: str, password: str, departmen
         raise ValueError("Please provide a valid email address.")
     if len(clean_name) < 2:
         raise ValueError("Full name must be at least 2 characters.")
-    if len(pwd) < 6:
-        raise ValueError("Password must be at least 6 characters.")
+    if len(pwd) < 10 or not re.search(r"[A-Za-z]", pwd) or not re.search(r"\d", pwd):
+        raise ValueError("Password must be at least 10 characters and include letters and numbers.")
     if clean_email == get_admin_email():
         raise ValueError("This administrator email requires Email OTP or Google verification.")
 
@@ -563,11 +686,20 @@ def _send_otp_email(recipient_email: str, otp_code: str, recipient_name: str) ->
     smtp_user = (os.environ.get("SMTP_USER") or "").strip()
     smtp_pass = (os.environ.get("SMTP_PASS") or "").strip()
     smtp_host = (os.environ.get("SMTP_HOST") or "smtp.gmail.com").strip()
+    if config.IS_SERVERLESS:
+        try:
+            ip_obj = ipaddress.ip_address(smtp_host)
+            if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local:
+                raise RuntimeError("Invalid SMTP_HOST configuration.")
+        except ValueError:
+            if smtp_host.lower() in {"localhost", "localhost.localdomain"}:
+                raise RuntimeError("Invalid SMTP_HOST configuration.")
     smtp_port = int(os.environ.get("SMTP_PORT") or 465)
     resend_key = (os.environ.get("RESEND_API_KEY") or "").strip()
     sender_from = (os.environ.get("SMTP_FROM") or smtp_user or "noreply@scholarpulse.app").strip()
 
     safe_name = re.sub(r"[<>\r\n]", "", recipient_name or "User")[:64]
+    safe_name_html = html.escape(safe_name, quote=True)
     subject = "Your ScholarPulse Analytics Verification OTP"
     text_body = (
         f"Hello {safe_name},\n\n"
@@ -579,7 +711,7 @@ def _send_otp_email(recipient_email: str, otp_code: str, recipient_name: str) ->
         "<div style='font-family:Arial,sans-serif;max-width:460px;margin:auto;padding:24px;"
         "border:1px solid #e5eaf3;border-radius:14px;background:#ffffff;color:#1d2433;'>"
         "<h2 style='margin:0 0 8px;color:#5267F2;'>ScholarPulse Analytics</h2>"
-        f"<p style='font-size:14px;'>Hello <strong>{safe_name}</strong>,</p>"
+        f"<p style='font-size:14px;'>Hello <strong>{safe_name_html}</strong>,</p>"
         "<p style='font-size:14px;'>Use this 6-digit one-time passcode to complete your portal sign-in:</p>"
         f"<div style='font-size:28px;font-weight:800;letter-spacing:8px;padding:14px 18px;"
         "background:#f4f6fa;border-radius:10px;text-align:center;color:#1d2433;margin:16px 0;'>"
@@ -734,7 +866,7 @@ def request_google_otp(
 
     now_s = time.time()
     rl_key = f"{client_ip}:{clean_email}"
-    _check_and_record_otp_send(rl_key, now_s)
+    _check_and_record_otp_send(rl_key, now_s, client_ip=client_ip)
 
     otp_code = f"{secrets.randbelow(1_000_000):06d}"
     _send_otp_email(clean_email, otp_code, clean_name)
@@ -777,7 +909,7 @@ def request_phone_otp(phone: str, name: Optional[str] = None, client_ip: str = "
 
     now_s = time.time()
     rl_key = f"{client_ip}:{clean_phone}"
-    _check_and_record_otp_send(rl_key, now_s)
+    _check_and_record_otp_send(rl_key, now_s, client_ip=client_ip)
 
     otp_code = f"{secrets.randbelow(1_000_000):06d}"
     remote_verify = _send_sms_otp(clean_phone, otp_code)

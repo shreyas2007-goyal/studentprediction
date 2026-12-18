@@ -3,6 +3,8 @@ Persistent Live-Trained Model Store saving trained Scikit-Learn Joblib bundles
 and evaluation summaries inside D:/IBMMMMMMMMMMM/Trained_Models/<dataset_id>/.
 """
 import contextvars
+import hashlib
+import hmac
 import json
 import re
 import shutil
@@ -15,8 +17,35 @@ import config
 CURRENT_MODEL_WS_ID: contextvars.ContextVar[str] = contextvars.ContextVar("model_ws_id", default="default")
 
 
+def _compute_file_hmac(path: Path) -> str:
+    from modules import auth_service
+    secret = auth_service._get_token_secret().encode("utf-8")
+    h = hmac.new(secret, digestmod=hashlib.sha256)
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def sign_model_file(path: Path) -> None:
+    sig_path = path.with_suffix(path.suffix + ".sig")
+    sig_path.write_text(_compute_file_hmac(path), encoding="ascii")
+
+
+def verify_model_file(path: Path) -> bool:
+    sig_path = path.with_suffix(path.suffix + ".sig")
+    if not path.exists() or not sig_path.exists():
+        return False
+    try:
+        expected = sig_path.read_text(encoding="ascii").strip()
+        actual = _compute_file_hmac(path)
+        return bool(expected) and hmac.compare_digest(expected, actual)
+    except Exception:
+        return False
+
+
 def _safe_id(ds_id: str) -> str:
-    return "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in str(ds_id)).strip("_") or "dataset"
+    return "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in str(ds_id)).strip("_")[:64] or "dataset"
 
 
 def _get_models_root() -> Path:
@@ -27,7 +56,11 @@ def _get_models_root() -> Path:
 
 
 def get_model_folder(ds_id: str) -> Path:
-    return _get_models_root() / _safe_id(ds_id)
+    root = _get_models_root().resolve()
+    target = (root / _safe_id(ds_id)).resolve()
+    if not target.is_relative_to(root):
+        raise ValueError("Security block: model path escapes workspace root.")
+    return target
 
 
 def save_live_trained_model(
@@ -52,6 +85,7 @@ def save_live_trained_model(
         "target": clf_bundle.get("target"),
         "metrics": clf_bundle.get("metrics"),
     }, clf_path)
+    sign_model_file(clf_path)
 
     reg_path = None
     if reg_bundle is not None:
@@ -63,6 +97,7 @@ def save_live_trained_model(
             "target": reg_bundle.get("target"),
             "metrics": reg_bundle.get("metrics"),
         }, reg_path)
+        sign_model_file(reg_path)
 
     meta = {
         "dataset_id": ds_id,
@@ -87,10 +122,16 @@ def load_saved_model(ds_id: str) -> Optional[Dict[str, Any]]:
     if not summary_path.exists() or not clf_path.exists():
         return None
     try:
+        if not verify_model_file(clf_path):
+            return None
         summary = json.loads(summary_path.read_text(encoding="utf-8"))
         clf_bundle = joblib.load(clf_path)
         reg_path = folder / "regressor.joblib"
-        reg_bundle = joblib.load(reg_path) if reg_path.exists() else None
+        reg_bundle = None
+        if reg_path.exists():
+            if not verify_model_file(reg_path):
+                return None
+            reg_bundle = joblib.load(reg_path)
         return {
             "summary": summary,
             "clf_bundle": clf_bundle,

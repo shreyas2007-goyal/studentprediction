@@ -228,12 +228,17 @@ def plot_feature_coefficients(coef_df: pd.DataFrame, top_n: int = 15) -> go.Figu
 
 
 def save_regression_model(model_bundle: Dict[str, Any], filepath: Path) -> str:
-    """Serializes regression model and pipeline using joblib."""
+    """Serializes regression model and pipeline using joblib with HMAC integrity signature."""
+    from modules.model_store import sign_model_file
     filepath.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(model_bundle, filepath)
+    sign_model_file(filepath)
     return str(filepath)
 
 
 def load_regression_model(filepath: Path) -> Dict[str, Any]:
-    """Deserializes saved regression model bundle."""
+    """Verifies HMAC signature before deserializing saved regression model bundle."""
+    from modules.model_store import verify_model_file
+    if not verify_model_file(filepath):
+        raise ValueError("Model integrity verification failed: missing or invalid HMAC signature.")
     return joblib.load(filepath)

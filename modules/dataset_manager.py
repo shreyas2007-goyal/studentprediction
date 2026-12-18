@@ -494,6 +494,25 @@ def _save_registry(reg: Dict[str, Any]) -> None:
     _atomic_write_json(get_registry_path(), reg)
 
 
+def _validate_safe_dataset_id(ds_id: str) -> str:
+    """Strictly validates custom dataset IDs to prevent path traversal (CWE-22)."""
+    clean = str(ds_id or "").strip()
+    if not clean or ".." in clean or "/" in clean or "\\" in clean or "\x00" in clean:
+        raise ValueError("Invalid dataset identifier: path traversal characters are blocked.")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", clean):
+        raise ValueError("Invalid dataset identifier: only letters, numbers, '-' and '_' are allowed.")
+    return clean
+
+
+def _resolve_workspace_csv_path(ws_dir: Path, ds_id: str) -> Path:
+    safe_id = _validate_safe_dataset_id(ds_id)
+    base_resolved = ws_dir.resolve()
+    target = (ws_dir / f"{safe_id}.csv").resolve()
+    if not target.is_relative_to(base_resolved):
+        raise ValueError("Security block: resolved dataset path escapes workspace directory.")
+    return target
+
+
 def register_uploaded_dataset(
     name: str,
     filename: str,
@@ -504,8 +523,8 @@ def register_uploaded_dataset(
 ) -> Dict[str, Any]:
     """Saves an uploaded dataframe to workspace directory and records metadata in registry.json."""
     ws_dir = get_ws_dir()
-    ds_id = ds_id or ("ds_" + uuid.uuid4().hex[:8])
-    csv_path = ws_dir / f"{ds_id}.csv"
+    ds_id = _validate_safe_dataset_id(ds_id) if ds_id else ("ds_" + uuid.uuid4().hex[:8])
+    csv_path = _resolve_workspace_csv_path(ws_dir, ds_id)
     df.to_csv(csv_path, index=False)
 
     t_cfg = infer_default_target_config(df)
@@ -645,34 +664,44 @@ def update_registered_dataset(ds_id: str, updates: Dict[str, Any], df: Optional[
         _save_kaggle_meta(meta_store)
         return meta_store[ds_id]
 
-    reg = _load_registry()
-    if ds_id not in reg["datasets"]:
-        return None
-    reg["datasets"][ds_id].update(updates)
-    if df is not None:
-        csv_path = Path(reg["datasets"][ds_id]["path"])
-        df.to_csv(csv_path, index=False)
-        reg["datasets"][ds_id]["rows"] = int(len(df))
-        reg["datasets"][ds_id]["columns"] = int(df.shape[1])
-        reg["datasets"][ds_id]["column_names"] = list(df.columns)
-    _save_registry(reg)
-    return reg["datasets"][ds_id]
+    with _REG_LOCK:
+        reg = _load_registry()
+        if ds_id not in reg["datasets"]:
+            return None
+        reg["datasets"][ds_id].update(updates)
+        if df is not None:
+            ws_dir = get_ws_dir()
+            csv_path = Path(reg["datasets"][ds_id]["path"]).resolve()
+            if not csv_path.is_relative_to(ws_dir.resolve()):
+                raise ValueError("Security block: dataset path escapes workspace directory.")
+            df.to_csv(csv_path, index=False)
+            reg["datasets"][ds_id]["rows"] = int(len(df))
+            reg["datasets"][ds_id]["columns"] = int(df.shape[1])
+            reg["datasets"][ds_id]["column_names"] = list(df.columns)
+        _save_registry(reg)
+        return reg["datasets"][ds_id]
 
 
 def delete_registered_dataset(ds_id: str) -> bool:
     if ds_id.startswith("kaggle_"):
         return False
-    reg = _load_registry()
-    if ds_id not in reg["datasets"]:
-        return False
-    entry = reg["datasets"].pop(ds_id)
     try:
-        p = Path(entry["path"])
-        if p.exists():
-            p.unlink()
-    except Exception:
-        pass
-    _save_registry(reg)
+        ds_id = _validate_safe_dataset_id(ds_id)
+    except ValueError:
+        return False
+    with _REG_LOCK:
+        reg = _load_registry()
+        if ds_id not in reg["datasets"]:
+            return False
+        entry = reg["datasets"].pop(ds_id)
+        try:
+            ws_dir = get_ws_dir().resolve()
+            p = Path(entry["path"]).resolve()
+            if p.is_relative_to(ws_dir) and p.exists():
+                p.unlink()
+        except Exception:
+            pass
+        _save_registry(reg)
     return True
 
 
@@ -735,11 +764,18 @@ def load_registered_dataset(ds_id: str) -> Tuple[Optional[pd.DataFrame], Optiona
         df = _clean_dataframe_columns_and_strings(df)
         return df, meta, None
 
+    try:
+        ds_id = _validate_safe_dataset_id(ds_id)
+    except ValueError:
+        return None, None, "Invalid dataset identifier."
     reg = _load_registry()
     if ds_id not in reg.get("datasets", {}):
         return None, None, f"Dataset ID '{ds_id}' not found."
     meta = reg["datasets"][ds_id]
-    csv_path = Path(meta["path"])
+    ws_dir = get_ws_dir().resolve()
+    csv_path = Path(meta["path"]).resolve()
+    if not csv_path.is_relative_to(ws_dir):
+        return None, None, "Security block: dataset path escapes workspace directory."
     if not csv_path.exists():
         return None, None, f"Saved dataset file missing at {csv_path}"
     df = pd.read_csv(csv_path)
