@@ -208,9 +208,8 @@ export default function AdminActivity({ currentUser }) {
       <div className="px-4 py-3 rounded-2xl bg-[#F7F9FC] border border-[#E5EAF3] text-[11px] text-[#525E75] flex items-start gap-2.5">
         <Info className="w-4 h-4 text-[#5267F2] flex-shrink-0 mt-0.5" />
         <div>
-          <strong>Browser & Network Telemetry Boundary:</strong> Captures IP address, approximate Vercel Edge city/region/country, OS, browser, device type, screen resolution, timezone, and full session activity.
+          <strong>Storage &amp; Browser Boundary:</strong> Active Backend: <strong>{summary?.storage_mode || 'SQLite'}</strong>. Captures IP address, approximate Vercel Edge city/region/country, OS, browser, device type, screen resolution, timezone, and full session activity.
           Hardware <strong>MAC addresses are not exposed</strong> over HTTPS or browser APIs and are never fabricated.
-          On serverless Vercel without an external cloud DB, SQLite uses best-effort <code>/tmp</code> container storage.
         </div>
       </div>
 

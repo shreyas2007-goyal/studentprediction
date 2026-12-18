@@ -468,3 +468,55 @@ def test_telemetry_admin_isolation_cron_auth_and_digest():
         assert sent_capture["recipient"] == "hello2000goyal@gmail.com"
         assert "203.0.113.42" in sent_capture["html"]
         assert "New Delhi, DL, IN" in sent_capture["csv"]
+
+
+def test_neon_postgres_adapter_and_secret_safety():
+    from modules import neon_db, database_manager, telemetry_service
+
+    executed = []
+
+    def fake_exec(query: str, params=None, timeout: int = 15):
+        executed.append((query, list(params or [])))
+        q_low = query.strip().lower()
+        if "returning id" in q_low:
+            return {"rows": [{"id": 77}], "rowCount": 1}
+        if "select * from visitor_sessions" in q_low:
+            return {"rows": [], "rowCount": 0}
+        if "select * from activity_events" in q_low:
+            return {"rows": [], "rowCount": 0}
+        if "select * from digest_runs" in q_low:
+            return {"rows": [], "rowCount": 0}
+        if "select * from predictions_history" in q_low:
+            return {"rows": [{"id": 77, "timestamp": "2026-12-18 20:00:00", "student_ref_id": "NEON-1", "prediction_mode": "early_warning", "predicted_grade": 14.5, "predicted_pass": 1, "fail_probability": 0.12, "risk_category": "Low Risk", "model_used": "RandomForest", "input_features_json": "{}"}], "rowCount": 1}
+        return {"rows": [], "rowCount": 1}
+
+    fake_pg_url = "postgresql://user:super_secret_pw@ep-test-123.us-east-1.aws.neon.tech/neondb?sslmode=require"
+    with (
+        patch.dict(os.environ, {"DATABASE_URL": fake_pg_url}, clear=False),
+        patch("modules.neon_db.execute_sql", side_effect=fake_exec),
+    ):
+        assert neon_db.is_enabled() is True
+        rec_id = database_manager.save_prediction(
+            student_ref_id="NEON-1",
+            prediction_mode="early_warning",
+            predicted_grade=14.5,
+            predicted_pass=True,
+            fail_probability=0.12,
+            risk_category="Low Risk",
+            model_used="RandomForest",
+            input_features={"absences": 2},
+        )
+        assert rec_id == 77
+        df = database_manager.get_all_predictions(search_query="NEON")
+        assert len(df) == 1 and df.iloc[0]["student_ref_id"] == "NEON-1"
+
+        summary = telemetry_service.get_telemetry_summary(date_str="2026-12-18")
+        assert "Neon Serverless PostgreSQL" in summary["storage_mode"]
+
+        # Ensure health/response endpoints never expose DATABASE_URL secrets
+        r_health = client.get("/api/health")
+        assert r_health.status_code == 200
+        assert "super_secret_pw" not in r_health.text
+        assert r_health.json().get("database") == "neon-postgres"
+
+        assert any("$1" in q for q, _ in executed)

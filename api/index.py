@@ -20,7 +20,7 @@ import config  # noqa: E402
 from fastapi import FastAPI, Request  # noqa: E402
 from fastapi.responses import JSONResponse, Response  # noqa: E402
 from app import app as ml_app  # noqa: E402
-from modules import auth_service, telemetry_service  # noqa: E402
+from modules import auth_service, neon_db, telemetry_service  # noqa: E402
 from modules.database_manager import get_all_predictions, delete_prediction  # noqa: E402
 
 app = FastAPI(title="Student Performance Vercel API")
@@ -145,6 +145,7 @@ async def health():
         "ok": True,
         "status": "healthy",
         "runtime": "vercel" if config.IS_SERVERLESS else "python-asgi",
+        "database": "neon-postgres" if neon_db.is_enabled() else "sqlite",
     }
 
 
@@ -160,6 +161,7 @@ async def stats(request: Request):
 
     py_state = json.loads(raw.decode("utf-8"))
     hist_df = get_all_predictions()
+    db_mode = "Neon Serverless PostgreSQL" if neon_db.is_enabled() else "Stateless Workspace Engine"
     return {
         "success": True,
         "data": {
@@ -172,7 +174,7 @@ async def stats(request: Request):
             "totalPredictions": int(len(hist_df)),
             "activeCohort": py_state.get("active_dataset_name", "Mathematics"),
             "pythonState": py_state,
-            "dbStatus": {"isConnected": True, "mode": "Stateless Workspace Engine"},
+            "dbStatus": {"isConnected": True, "mode": db_mode},
             "pythonStatus": "Online (Scikit-Learn)",
         },
     }

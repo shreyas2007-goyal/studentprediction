@@ -26,11 +26,83 @@ from email.message import EmailMessage
 from typing import Any, Dict, List, Optional, Tuple
 
 import config
-from modules import auth_service
+from modules import auth_service, neon_db
 
 TELEMETRY_DB_PATH = config.DATABASE_DIR / "telemetry.db"
 IST_OFFSET = timedelta(hours=5, minutes=30)
 IST_TZ = timezone(IST_OFFSET)
+
+_PG_TELEMETRY_DDL = [
+    """
+    CREATE TABLE IF NOT EXISTS visitor_sessions (
+        session_id TEXT PRIMARY KEY,
+        visitor_id TEXT NOT NULL,
+        ist_date TEXT NOT NULL,
+        first_seen_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL,
+        ip_address TEXT NOT NULL,
+        country TEXT,
+        region TEXT,
+        city TEXT,
+        latitude TEXT,
+        longitude TEXT,
+        timezone TEXT,
+        location_label TEXT,
+        device_type TEXT,
+        os_name TEXT,
+        browser_name TEXT,
+        user_agent TEXT,
+        screen_resolution TEXT,
+        language TEXT,
+        client_timezone TEXT,
+        platform_hint TEXT,
+        signed_in INTEGER NOT NULL DEFAULT 0,
+        user_id TEXT,
+        user_name TEXT,
+        user_email TEXT,
+        auth_provider TEXT,
+        login_count INTEGER NOT NULL DEFAULT 0,
+        event_count INTEGER NOT NULL DEFAULT 0,
+        last_action TEXT,
+        last_path TEXT
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS activity_events (
+        id SERIAL PRIMARY KEY,
+        timestamp TEXT NOT NULL,
+        ist_date TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        visitor_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        page_or_tab TEXT,
+        action_detail TEXT,
+        dataset_name TEXT,
+        user_id TEXT,
+        user_name TEXT,
+        user_email TEXT,
+        auth_provider TEXT,
+        ip_address TEXT,
+        location_label TEXT,
+        device_summary TEXT
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS digest_runs (
+        id SERIAL PRIMARY KEY,
+        sent_at TEXT NOT NULL,
+        ist_date TEXT NOT NULL,
+        recipient TEXT NOT NULL,
+        trigger_source TEXT NOT NULL,
+        unique_visitors INTEGER NOT NULL DEFAULT 0,
+        signed_in_users INTEGER NOT NULL DEFAULT 0,
+        total_events INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_pg_vs_date ON visitor_sessions(ist_date)",
+    "CREATE INDEX IF NOT EXISTS idx_pg_ae_date ON activity_events(ist_date)",
+]
 
 _ALLOWED_EVENT_TYPES = {
     "page_visit",
@@ -313,6 +385,117 @@ def record_event(
     if ctx["screen_resolution"]:
         dev_summary += f" ({ctx['screen_resolution']})"
 
+    last_action_txt = f"{clean_evt}: {clean_detail}"[:200]
+    if neon_db.is_enabled():
+        neon_db.ensure_schema("telemetry", _PG_TELEMETRY_DDL)
+        neon_db.execute_write(
+            """
+            INSERT INTO visitor_sessions (
+                session_id, visitor_id, ist_date, first_seen_at, last_seen_at,
+                ip_address, country, region, city, latitude, longitude, timezone,
+                location_label, device_type, os_name, browser_name, user_agent,
+                screen_resolution, language, client_timezone, platform_hint,
+                signed_in, user_id, user_name, user_email, auth_provider,
+                login_count, event_count, last_action, last_path
+            ) VALUES (
+                $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,
+                $16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30
+            )
+            ON CONFLICT (session_id) DO UPDATE SET
+                last_seen_at = EXCLUDED.last_seen_at,
+                ip_address = EXCLUDED.ip_address,
+                country = CASE WHEN EXCLUDED.country != '' THEN EXCLUDED.country ELSE visitor_sessions.country END,
+                region = CASE WHEN EXCLUDED.region != '' THEN EXCLUDED.region ELSE visitor_sessions.region END,
+                city = CASE WHEN EXCLUDED.city != '' THEN EXCLUDED.city ELSE visitor_sessions.city END,
+                latitude = CASE WHEN EXCLUDED.latitude != '' THEN EXCLUDED.latitude ELSE visitor_sessions.latitude END,
+                longitude = CASE WHEN EXCLUDED.longitude != '' THEN EXCLUDED.longitude ELSE visitor_sessions.longitude END,
+                timezone = CASE WHEN EXCLUDED.timezone != '' THEN EXCLUDED.timezone ELSE visitor_sessions.timezone END,
+                location_label = CASE WHEN EXCLUDED.location_label != 'Location unavailable (non-edge request)' THEN EXCLUDED.location_label ELSE visitor_sessions.location_label END,
+                device_type = EXCLUDED.device_type,
+                os_name = EXCLUDED.os_name,
+                browser_name = EXCLUDED.browser_name,
+                user_agent = EXCLUDED.user_agent,
+                screen_resolution = CASE WHEN EXCLUDED.screen_resolution != '' THEN EXCLUDED.screen_resolution ELSE visitor_sessions.screen_resolution END,
+                language = CASE WHEN EXCLUDED.language != '' THEN EXCLUDED.language ELSE visitor_sessions.language END,
+                client_timezone = CASE WHEN EXCLUDED.client_timezone != '' THEN EXCLUDED.client_timezone ELSE visitor_sessions.client_timezone END,
+                platform_hint = CASE WHEN EXCLUDED.platform_hint != '' THEN EXCLUDED.platform_hint ELSE visitor_sessions.platform_hint END,
+                signed_in = GREATEST(visitor_sessions.signed_in, EXCLUDED.signed_in),
+                user_id = CASE WHEN EXCLUDED.user_id != '' THEN EXCLUDED.user_id ELSE visitor_sessions.user_id END,
+                user_name = CASE WHEN EXCLUDED.user_name != '' THEN EXCLUDED.user_name ELSE visitor_sessions.user_name END,
+                user_email = CASE WHEN EXCLUDED.user_email != '' THEN EXCLUDED.user_email ELSE visitor_sessions.user_email END,
+                auth_provider = CASE WHEN EXCLUDED.auth_provider != '' THEN EXCLUDED.auth_provider ELSE visitor_sessions.auth_provider END,
+                login_count = visitor_sessions.login_count + EXCLUDED.login_count,
+                event_count = visitor_sessions.event_count + 1,
+                last_action = EXCLUDED.last_action,
+                last_path = EXCLUDED.last_path
+            """,
+            (
+                clean_sid,
+                clean_vid,
+                ist_date,
+                now_str,
+                now_str,
+                ctx["ip_address"],
+                ctx["country"],
+                ctx["region"],
+                ctx["city"],
+                ctx["latitude"],
+                ctx["longitude"],
+                ctx["timezone"],
+                ctx["location_label"],
+                ctx["device_type"],
+                ctx["os_name"],
+                ctx["browser_name"],
+                ctx["user_agent"],
+                ctx["screen_resolution"],
+                ctx["language"],
+                ctx["client_timezone"],
+                ctx["platform_hint"],
+                is_login_evt,
+                uid,
+                uname,
+                uemail,
+                uprov,
+                login_inc,
+                1,
+                last_action_txt,
+                clean_tab,
+            ),
+        )
+        neon_db.execute_write(
+            """
+            INSERT INTO activity_events (
+                timestamp, ist_date, session_id, visitor_id, event_type,
+                page_or_tab, action_detail, dataset_name,
+                user_id, user_name, user_email, auth_provider,
+                ip_address, location_label, device_summary
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+            """,
+            (
+                now_str,
+                ist_date,
+                clean_sid,
+                clean_vid,
+                clean_evt,
+                clean_tab,
+                clean_detail,
+                clean_ds,
+                uid,
+                uname,
+                uemail,
+                uprov,
+                ctx["ip_address"],
+                ctx["location_label"],
+                dev_summary,
+            ),
+        )
+        return {
+            "recorded": True,
+            "session_id": clean_sid,
+            "visitor_id": clean_vid,
+            "ist_date": ist_date,
+        }
+
     conn = _get_conn()
     try:
         cur = conn.cursor()
@@ -471,75 +654,90 @@ def record_event(
 
 def get_telemetry_summary(date_str: Optional[str] = None, limit: int = 120) -> Dict[str, Any]:
     target_date = _clean_text(date_str, 16, _today_ist_str()) or _today_ist_str()
-    conn = _get_conn()
-    try:
-        cur = conn.cursor()
-        sessions = [
-            dict(r)
-            for r in cur.execute(
-                "SELECT * FROM visitor_sessions WHERE ist_date = ? ORDER BY last_seen_at DESC LIMIT ?",
-                (target_date, limit),
-            ).fetchall()
-        ]
-        events = [
-            dict(r)
-            for r in cur.execute(
-                "SELECT * FROM activity_events WHERE ist_date = ? ORDER BY id DESC LIMIT ?",
-                (target_date, limit * 2),
-            ).fetchall()
-        ]
-        digests = [
-            dict(r)
-            for r in cur.execute(
-                "SELECT * FROM digest_runs ORDER BY id DESC LIMIT 20"
-            ).fetchall()
-        ]
+    use_neon = neon_db.is_enabled()
+    if use_neon:
+        neon_db.ensure_schema("telemetry", _PG_TELEMETRY_DDL)
+        sessions = neon_db.query_all(
+            "SELECT * FROM visitor_sessions WHERE ist_date = $1 ORDER BY last_seen_at DESC LIMIT $2",
+            (target_date, limit),
+        )
+        events = neon_db.query_all(
+            "SELECT * FROM activity_events WHERE ist_date = $1 ORDER BY id DESC LIMIT $2",
+            (target_date, limit * 2),
+        )
+        digests = neon_db.query_all("SELECT * FROM digest_runs ORDER BY id DESC LIMIT 20", [])
+        storage_mode = "Neon Serverless PostgreSQL"
+    else:
+        conn = _get_conn()
+        try:
+            cur = conn.cursor()
+            sessions = [
+                dict(r)
+                for r in cur.execute(
+                    "SELECT * FROM visitor_sessions WHERE ist_date = ? ORDER BY last_seen_at DESC LIMIT ?",
+                    (target_date, limit),
+                ).fetchall()
+            ]
+            events = [
+                dict(r)
+                for r in cur.execute(
+                    "SELECT * FROM activity_events WHERE ist_date = ? ORDER BY id DESC LIMIT ?",
+                    (target_date, limit * 2),
+                ).fetchall()
+            ]
+            digests = [
+                dict(r)
+                for r in cur.execute(
+                    "SELECT * FROM digest_runs ORDER BY id DESC LIMIT 20"
+                ).fetchall()
+            ]
+        finally:
+            conn.close()
+        storage_mode = "Vercel /tmp Ephemeral SQLite (best-effort)" if config.IS_SERVERLESS else "Persistent Local SQLite"
 
-        unique_visitors = len({s["visitor_id"] for s in sessions})
-        signed_in_sessions = [s for s in sessions if s.get("signed_in")]
-        unique_signed_in_users = len({(s.get("user_email") or s.get("user_id") or s["visitor_id"]) for s in signed_in_sessions})
-        total_signins = sum(int(s.get("login_count") or 0) for s in sessions)
-        if total_signins == 0 and signed_in_sessions:
-            total_signins = len(signed_in_sessions)
-        failed_logins = sum(1 for e in events if e.get("event_type") == "login_failed")
+    unique_visitors = len({s["visitor_id"] for s in sessions})
+    signed_in_sessions = [s for s in sessions if s.get("signed_in")]
+    unique_signed_in_users = len({(s.get("user_email") or s.get("user_id") or s["visitor_id"]) for s in signed_in_sessions})
+    total_signins = sum(int(s.get("login_count") or 0) for s in sessions)
+    if total_signins == 0 and signed_in_sessions:
+        total_signins = len(signed_in_sessions)
+    failed_logins = sum(1 for e in events if e.get("event_type") == "login_failed")
 
-        device_breakdown: Dict[str, int] = {}
-        location_breakdown: Dict[str, int] = {}
-        tab_breakdown: Dict[str, int] = {}
-        for s in sessions:
-            dk = f"{s.get('device_type') or 'Unknown'} · {s.get('os_name') or 'Unknown'}"
-            device_breakdown[dk] = device_breakdown.get(dk, 0) + 1
-            lk = s.get("location_label") or "Unknown"
-            location_breakdown[lk] = location_breakdown.get(lk, 0) + 1
-        for e in events:
-            if e.get("page_or_tab"):
-                tk = str(e["page_or_tab"])
-                tab_breakdown[tk] = tab_breakdown.get(tk, 0) + 1
+    device_breakdown: Dict[str, int] = {}
+    location_breakdown: Dict[str, int] = {}
+    tab_breakdown: Dict[str, int] = {}
+    for s in sessions:
+        dk = f"{s.get('device_type') or 'Unknown'} · {s.get('os_name') or 'Unknown'}"
+        device_breakdown[dk] = device_breakdown.get(dk, 0) + 1
+        lk = s.get("location_label") or "Unknown"
+        location_breakdown[lk] = location_breakdown.get(lk, 0) + 1
+    for e in events:
+        if e.get("page_or_tab"):
+            tk = str(e["page_or_tab"])
+            tab_breakdown[tk] = tab_breakdown.get(tk, 0) + 1
 
-        return {
-            "ist_date": target_date,
-            "owner_email": auth_service.get_owner_email(),
-            "storage_mode": "Vercel /tmp Ephemeral SQLite (best-effort)" if config.IS_SERVERLESS else "Persistent Local SQLite",
-            "mac_notice": "Browser HTTPS sandboxes and Layer-3 routing strip hardware MAC addresses; IP, Edge Geo Location, OS, Browser, Device Type, Screen, Language, and Timezone are captured.",
-            "kpis": {
-                "visitors_checking_app": unique_visitors,
-                "total_sessions": len(sessions),
-                "signed_in_users": unique_signed_in_users,
-                "total_signins": total_signins,
-                "failed_logins": failed_logins,
-                "tracked_actions": len(events),
-            },
-            "breakdowns": {
-                "devices": [{"label": k, "count": v} for k, v in sorted(device_breakdown.items(), key=lambda x: -x[1])],
-                "locations": [{"label": k, "count": v} for k, v in sorted(location_breakdown.items(), key=lambda x: -x[1])],
-                "tabs": [{"label": k, "count": v} for k, v in sorted(tab_breakdown.items(), key=lambda x: -x[1])],
-            },
-            "sessions": sessions,
-            "events": events,
-            "digest_runs": digests,
-        }
-    finally:
-        conn.close()
+    return {
+        "ist_date": target_date,
+        "owner_email": auth_service.get_owner_email(),
+        "storage_mode": storage_mode,
+        "mac_notice": "Browser HTTPS sandboxes and Layer-3 routing strip hardware MAC addresses; IP, Edge Geo Location, OS, Browser, Device Type, Screen, Language, and Timezone are captured.",
+        "kpis": {
+            "visitors_checking_app": unique_visitors,
+            "total_sessions": len(sessions),
+            "signed_in_users": unique_signed_in_users,
+            "total_signins": total_signins,
+            "failed_logins": failed_logins,
+            "tracked_actions": len(events),
+        },
+        "breakdowns": {
+            "devices": [{"label": k, "count": v} for k, v in sorted(device_breakdown.items(), key=lambda x: -x[1])],
+            "locations": [{"label": k, "count": v} for k, v in sorted(location_breakdown.items(), key=lambda x: -x[1])],
+            "tabs": [{"label": k, "count": v} for k, v in sorted(tab_breakdown.items(), key=lambda x: -x[1])],
+        },
+        "sessions": sessions,
+        "events": events,
+        "digest_runs": digests,
+    }
 
 
 def export_telemetry_csv(date_str: Optional[str] = None) -> bytes:
@@ -583,6 +781,16 @@ def export_telemetry_csv(date_str: Optional[str] = None) -> bytes:
 
 
 def clear_telemetry_logs(date_str: Optional[str] = None) -> int:
+    if neon_db.is_enabled():
+        neon_db.ensure_schema("telemetry", _PG_TELEMETRY_DDL)
+        if date_str:
+            c1 = neon_db.execute_write("DELETE FROM activity_events WHERE ist_date = $1", [date_str])
+            c2 = neon_db.execute_write("DELETE FROM visitor_sessions WHERE ist_date = $1", [date_str])
+        else:
+            c1 = neon_db.execute_write("DELETE FROM activity_events", [])
+            c2 = neon_db.execute_write("DELETE FROM visitor_sessions", [])
+        return int(c1 + c2)
+
     conn = _get_conn()
     try:
         cur = conn.cursor()
@@ -774,6 +982,27 @@ def send_daily_digest(date_str: Optional[str] = None, trigger_source: str = "man
 
 
 def _log_digest_run(target_date: str, recipient: str, trigger_source: str, kpis: Dict[str, Any], status: str) -> None:
+    params = (
+        _ist_now().strftime("%Y-%m-%d %H:%M:%S IST"),
+        target_date,
+        recipient,
+        _clean_text(trigger_source, 40, "manual"),
+        int(kpis.get("visitors_checking_app") or 0),
+        int(kpis.get("signed_in_users") or 0),
+        int(kpis.get("tracked_actions") or 0),
+        _clean_text(status, 180, "sent"),
+    )
+    if neon_db.is_enabled():
+        neon_db.ensure_schema("telemetry", _PG_TELEMETRY_DDL)
+        neon_db.execute_write(
+            """
+            INSERT INTO digest_runs (sent_at, ist_date, recipient, trigger_source, unique_visitors, signed_in_users, total_events, status)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            """,
+            params,
+        )
+        return
+
     conn = _get_conn()
     try:
         conn.execute(
@@ -781,16 +1010,7 @@ def _log_digest_run(target_date: str, recipient: str, trigger_source: str, kpis:
             INSERT INTO digest_runs (sent_at, ist_date, recipient, trigger_source, unique_visitors, signed_in_users, total_events, status)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (
-                _ist_now().strftime("%Y-%m-%d %H:%M:%S IST"),
-                target_date,
-                recipient,
-                _clean_text(trigger_source, 40, "manual"),
-                int(kpis.get("visitors_checking_app") or 0),
-                int(kpis.get("signed_in_users") or 0),
-                int(kpis.get("tracked_actions") or 0),
-                _clean_text(status, 180, "sent"),
-            ),
+            params,
         )
         conn.commit()
     finally:

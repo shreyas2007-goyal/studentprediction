@@ -1,12 +1,47 @@
 """
-SQLite Database Manager for persisting and auditing student risk predictions.
+Dual-Backend Database Manager for persisting and auditing student risk predictions.
+Uses Neon Serverless PostgreSQL automatically when DATABASE_URL is configured
+(Vercel production & preview), falling back cleanly to local SQLite offline.
 """
-from typing import Dict, Any, List, Optional
-import sqlite3
+from typing import Any, Dict, Optional
 import json
+import sqlite3
 from datetime import datetime
 import pandas as pd
 import config
+from modules import neon_db
+
+_PG_PRED_DDL = [
+    """
+    CREATE TABLE IF NOT EXISTS predictions_history (
+        id SERIAL PRIMARY KEY,
+        timestamp TEXT NOT NULL,
+        student_ref_id TEXT NOT NULL,
+        prediction_mode TEXT NOT NULL,
+        predicted_grade DOUBLE PRECISION NOT NULL,
+        predicted_pass INTEGER NOT NULL,
+        fail_probability DOUBLE PRECISION NOT NULL,
+        risk_category TEXT NOT NULL,
+        model_used TEXT NOT NULL,
+        input_features_json TEXT
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_pg_student_ref ON predictions_history(student_ref_id)",
+    "CREATE INDEX IF NOT EXISTS idx_pg_risk_category ON predictions_history(risk_category)",
+]
+
+_PRED_COLUMNS = [
+    "id",
+    "timestamp",
+    "student_ref_id",
+    "prediction_mode",
+    "predicted_grade",
+    "predicted_pass",
+    "fail_probability",
+    "risk_category",
+    "model_used",
+    "input_features_json",
+]
 
 
 def get_db_connection() -> sqlite3.Connection:
@@ -48,30 +83,58 @@ def save_prediction(
     fail_probability: float,
     risk_category: str,
     model_used: str,
-    input_features: Dict[str, Any]
+    input_features: Dict[str, Any],
 ) -> int:
-    """Saves an individual prediction record into the SQLite database."""
-    conn = get_db_connection()
-    cursor = conn.cursor()
+    """Saves an individual prediction record into Neon Postgres (if configured) or SQLite."""
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     features_json = json.dumps(input_features)
-    
-    cursor.execute("""
+    pass_int = 1 if predicted_pass else 0
+
+    if neon_db.is_enabled():
+        neon_db.ensure_schema("predictions", _PG_PRED_DDL)
+        row = neon_db.query_one(
+            """
+            INSERT INTO predictions_history (
+                timestamp, student_ref_id, prediction_mode, predicted_grade,
+                predicted_pass, fail_probability, risk_category, model_used, input_features_json
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            RETURNING id
+            """,
+            (
+                now_str,
+                student_ref_id,
+                prediction_mode,
+                float(predicted_grade),
+                pass_int,
+                float(fail_probability),
+                risk_category,
+                model_used,
+                features_json,
+            ),
+        )
+        return int(row["id"]) if row and row.get("id") is not None else 0
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        """
         INSERT INTO predictions_history (
             timestamp, student_ref_id, prediction_mode, predicted_grade,
             predicted_pass, fail_probability, risk_category, model_used, input_features_json
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, (
-        now_str,
-        student_ref_id,
-        prediction_mode,
-        predicted_grade,
-        1 if predicted_pass else 0,
-        fail_probability,
-        risk_category,
-        model_used,
-        features_json
-    ))
+        """,
+        (
+            now_str,
+            student_ref_id,
+            prediction_mode,
+            predicted_grade,
+            pass_int,
+            fail_probability,
+            risk_category,
+            model_used,
+            features_json,
+        ),
+    )
     conn.commit()
     record_id = cursor.lastrowid
     conn.close()
@@ -80,23 +143,37 @@ def save_prediction(
 
 def get_all_predictions(
     search_query: Optional[str] = None,
-    risk_filter: Optional[str] = None
+    risk_filter: Optional[str] = None,
 ) -> pd.DataFrame:
     """Retrieves prediction history with optional search by reference ID and risk filter."""
+    if neon_db.is_enabled():
+        neon_db.ensure_schema("predictions", _PG_PRED_DDL)
+        clauses = ["1=1"]
+        params = []
+        if search_query:
+            params.append(f"%{search_query.strip()}%")
+            clauses.append(f"student_ref_id ILIKE ${len(params)}")
+        if risk_filter and risk_filter != "All":
+            params.append(risk_filter)
+            clauses.append(f"risk_category = ${len(params)}")
+        sql = f"SELECT * FROM predictions_history WHERE {' AND '.join(clauses)} ORDER BY id DESC"
+        rows = neon_db.query_all(sql, params)
+        return pd.DataFrame(rows, columns=_PRED_COLUMNS) if not rows else pd.DataFrame(rows)
+
     conn = get_db_connection()
     query = "SELECT * FROM predictions_history WHERE 1=1"
     params = []
-    
+
     if search_query:
         query += " AND student_ref_id LIKE ?"
         params.append(f"%{search_query.strip()}%")
-        
+
     if risk_filter and risk_filter != "All":
         query += " AND risk_category = ?"
         params.append(risk_filter)
-        
+
     query += " ORDER BY id DESC"
-    
+
     df = pd.read_sql_query(query, conn, params=params)
     conn.close()
     return df
@@ -104,6 +181,10 @@ def get_all_predictions(
 
 def delete_prediction(record_id: int) -> bool:
     """Deletes a specific prediction record by its primary ID."""
+    if neon_db.is_enabled():
+        neon_db.ensure_schema("predictions", _PG_PRED_DDL)
+        return neon_db.execute_write("DELETE FROM predictions_history WHERE id = $1", [int(record_id)]) > 0
+
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("DELETE FROM predictions_history WHERE id = ?", (record_id,))
@@ -115,6 +196,10 @@ def delete_prediction(record_id: int) -> bool:
 
 def clear_all_predictions() -> int:
     """Clears all records from the predictions table."""
+    if neon_db.is_enabled():
+        neon_db.ensure_schema("predictions", _PG_PRED_DDL)
+        return neon_db.execute_write("DELETE FROM predictions_history")
+
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("DELETE FROM predictions_history")

@@ -19,6 +19,36 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import config
+from modules import neon_db
+
+_PG_AUTH_DDL = [
+    """
+    CREATE TABLE IF NOT EXISTS portal_users (
+        user_id TEXT PRIMARY KEY,
+        email TEXT NOT NULL,
+        name TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'student',
+        department TEXT,
+        auth_provider TEXT,
+        avatar TEXT,
+        password_hash TEXT,
+        phone TEXT,
+        updated_at BIGINT
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS portal_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS used_otp_challenges (
+        cid TEXT PRIMARY KEY,
+        exp_ms DOUBLE PRECISION NOT NULL
+    )
+    """,
+]
 
 _FALLBACK_LOCAL_SECRET = hashlib.sha256(b"analytics_portal_secret_2026").hexdigest()
 
@@ -148,9 +178,28 @@ def _default_users() -> Dict[str, Dict[str, Any]]:
     return users
 
 
+def _row_to_user(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "user_id": row["user_id"],
+        "email": row["email"],
+        "name": row["name"],
+        "role": row.get("role") or "student",
+        "department": row.get("department") or "Analytics",
+        "authProvider": row.get("auth_provider") or "local",
+        "avatar": row.get("avatar"),
+        "passwordHash": row.get("password_hash") or "",
+        **({"phone": row["phone"]} if row.get("phone") else {}),
+    }
+
+
 def _load_users() -> Dict[str, Dict[str, Any]]:
     users = _default_users()
-    if USERS_FILE.exists():
+    if neon_db.is_enabled():
+        neon_db.ensure_schema("auth", _PG_AUTH_DDL)
+        for row in neon_db.query_all("SELECT * FROM portal_users"):
+            u = _row_to_user(row)
+            users[u["user_id"]] = u
+    elif USERS_FILE.exists():
         try:
             saved = json.loads(USERS_FILE.read_text(encoding="utf-8"))
             if isinstance(saved, dict):
@@ -168,6 +217,43 @@ def _load_users() -> Dict[str, Dict[str, Any]]:
 
 
 def _save_users(users: Dict[str, Dict[str, Any]]) -> None:
+    if neon_db.is_enabled():
+        neon_db.ensure_schema("auth", _PG_AUTH_DDL)
+        now_ms = int(time.time() * 1000)
+        for uid, u in users.items():
+            if uid == "admin" and u.get("email") == "admin@portal.local":
+                continue
+            neon_db.execute_write(
+                """
+                INSERT INTO portal_users (
+                    user_id, email, name, role, department, auth_provider, avatar, password_hash, phone, updated_at
+                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+                ON CONFLICT (user_id) DO UPDATE SET
+                    email = EXCLUDED.email,
+                    name = EXCLUDED.name,
+                    role = EXCLUDED.role,
+                    department = EXCLUDED.department,
+                    auth_provider = EXCLUDED.auth_provider,
+                    avatar = EXCLUDED.avatar,
+                    password_hash = CASE WHEN EXCLUDED.password_hash != '' THEN EXCLUDED.password_hash ELSE portal_users.password_hash END,
+                    phone = COALESCE(EXCLUDED.phone, portal_users.phone),
+                    updated_at = EXCLUDED.updated_at
+                """,
+                (
+                    uid,
+                    u.get("email", ""),
+                    u.get("name", ""),
+                    u.get("role", "student"),
+                    u.get("department", "Analytics"),
+                    u.get("authProvider", "local"),
+                    u.get("avatar"),
+                    u.get("passwordHash", ""),
+                    u.get("phone"),
+                    now_ms,
+                ),
+            )
+        return
+
     try:
         USERS_FILE.parent.mkdir(parents=True, exist_ok=True)
         USERS_FILE.write_text(json.dumps(users, indent=2), encoding="utf-8")
@@ -179,6 +265,11 @@ def get_google_client_id() -> Optional[str]:
     env_cid = os.environ.get("GOOGLE_CLIENT_ID") or os.environ.get("VITE_GOOGLE_CLIENT_ID")
     if env_cid and env_cid.strip():
         return env_cid.strip()
+    if neon_db.is_enabled():
+        neon_db.ensure_schema("auth", _PG_AUTH_DDL)
+        row = neon_db.query_one("SELECT value FROM portal_settings WHERE key = $1", ["google_client_id"])
+        if row and row.get("value"):
+            return str(row["value"]).strip() or None
     if OAUTH_CFG_FILE.exists():
         try:
             data = json.loads(OAUTH_CFG_FILE.read_text(encoding="utf-8"))
@@ -191,12 +282,50 @@ def get_google_client_id() -> Optional[str]:
 
 def set_google_client_id(client_id: Optional[str]) -> Optional[str]:
     clean = (client_id or "").strip() or None
+    if neon_db.is_enabled():
+        neon_db.ensure_schema("auth", _PG_AUTH_DDL)
+        neon_db.execute_write(
+            """
+            INSERT INTO portal_settings (key, value) VALUES ($1, $2)
+            ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+            """,
+            ("google_client_id", clean or ""),
+        )
+        return clean
     try:
         OAUTH_CFG_FILE.parent.mkdir(parents=True, exist_ok=True)
         OAUTH_CFG_FILE.write_text(json.dumps({"clientId": clean}, indent=2), encoding="utf-8")
     except OSError:
         pass
     return clean
+
+
+def _is_challenge_used(cid: str, now_ms: float) -> bool:
+    for k, exp_v in list(_USED_OTP_CHALLENGES.items()):
+        if now_ms > exp_v:
+            _USED_OTP_CHALLENGES.pop(k, None)
+    if cid in _USED_OTP_CHALLENGES:
+        return True
+    if neon_db.is_enabled():
+        neon_db.ensure_schema("auth", _PG_AUTH_DDL)
+        neon_db.execute_write("DELETE FROM used_otp_challenges WHERE exp_ms < $1", [now_ms])
+        row = neon_db.query_one("SELECT cid FROM used_otp_challenges WHERE cid = $1", [cid])
+        return row is not None
+    return False
+
+
+def _mark_challenge_used(cid: str, exp_ms: float) -> None:
+    _USED_OTP_CHALLENGES[cid] = exp_ms
+    _OTP_VERIFY_ATTEMPTS.pop(cid, None)
+    if neon_db.is_enabled():
+        neon_db.ensure_schema("auth", _PG_AUTH_DDL)
+        neon_db.execute_write(
+            """
+            INSERT INTO used_otp_challenges (cid, exp_ms) VALUES ($1, $2)
+            ON CONFLICT (cid) DO UPDATE SET exp_ms = EXCLUDED.exp_ms
+            """,
+            (cid, float(exp_ms)),
+        )
 
 
 def build_session_response(user: Dict[str, Any], extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -607,14 +736,14 @@ def verify_phone_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
 
     cid = str(parsed.get("cid") or "")
     now_ms = time.time() * 1000
-    if cid in _USED_OTP_CHALLENGES:
+    if _is_challenge_used(cid, now_ms):
         raise PermissionError("This OTP code has already been used.")
     if not parsed.get("exp") or now_ms > float(parsed["exp"]):
         raise PermissionError("This OTP code has expired.")
 
     attempts = _OTP_VERIFY_ATTEMPTS.get(cid, 0)
     if attempts >= _MAX_OTP_VERIFY_ATTEMPTS:
-        _USED_OTP_CHALLENGES[cid] = float(parsed["exp"])
+        _mark_challenge_used(cid, float(parsed["exp"]))
         raise RateLimitError("Too many incorrect OTP attempts.")
 
     phone = str(parsed.get("phone") or "")
@@ -642,8 +771,7 @@ def verify_phone_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
             remaining = _MAX_OTP_VERIFY_ATTEMPTS - _OTP_VERIFY_ATTEMPTS[cid]
             raise PermissionError(f"Incorrect verification code. {remaining} attempt(s) remaining.")
 
-    _USED_OTP_CHALLENGES[cid] = float(parsed["exp"])
-    _OTP_VERIFY_ATTEMPTS.pop(cid, None)
+    _mark_challenge_used(cid, float(parsed["exp"]))
 
     clean_name = str(parsed.get("name") or f"User {phone[-4:]}")
     pseudo_email = f"phone_{re.sub(r'[^0-9]', '', phone)}@phone.local"
@@ -695,19 +823,14 @@ def verify_google_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
 
     cid = str(parsed.get("cid") or "")
     now_ms = time.time() * 1000
-    # Cleanup expired used markers
-    for k, exp_v in list(_USED_OTP_CHALLENGES.items()):
-        if now_ms > exp_v:
-            _USED_OTP_CHALLENGES.pop(k, None)
-
-    if cid in _USED_OTP_CHALLENGES:
+    if _is_challenge_used(cid, now_ms):
         raise PermissionError("This OTP code has already been used. Please request a new code.")
     if not parsed.get("exp") or now_ms > float(parsed["exp"]):
         raise PermissionError("This OTP code has expired. Please request a new code.")
 
     attempts = _OTP_VERIFY_ATTEMPTS.get(cid, 0)
     if attempts >= _MAX_OTP_VERIFY_ATTEMPTS:
-        _USED_OTP_CHALLENGES[cid] = float(parsed["exp"])
+        _mark_challenge_used(cid, float(parsed["exp"]))
         raise RateLimitError("Too many incorrect OTP attempts. Please request a new verification code.")
 
     email = str(parsed.get("email") or "").lower()
@@ -723,8 +846,7 @@ def verify_google_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
         raise PermissionError(f"Incorrect verification code. {remaining} attempt(s) remaining.")
 
     # Mark single-use challenge consumed
-    _USED_OTP_CHALLENGES[cid] = float(parsed["exp"])
-    _OTP_VERIFY_ATTEMPTS.pop(cid, None)
+    _mark_challenge_used(cid, float(parsed["exp"]))
 
     clean_name = str(parsed.get("name") or email.split("@")[0])
     profile_pic = parsed.get("picture")
