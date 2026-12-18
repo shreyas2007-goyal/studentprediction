@@ -90,6 +90,7 @@ def generate_chart_image(
     cat_col: Optional[str] = None,
     custom_title: Optional[str] = None,
     record_index: int = 0,
+    dpi: int = 200,
 ) -> Dict[str, Any]:
     """Generates a visual chart or multi-panel summary poster in PNG or JPEG format."""
     sns.set_theme(style="whitegrid", rc={"axes.edgecolor": PALETTE["grid"], "grid.color": PALETTE["grid"]})
@@ -463,7 +464,7 @@ def generate_chart_image(
             ax.set_axis_off()
         fig.tight_layout()
 
-    img_bytes = _render_figure_bytes(fig, img_format=img_format, dpi=200)
+    img_bytes = _render_figure_bytes(fig, img_format=img_format, dpi=dpi)
     ext = "jpg" if str(img_format).lower() in {"jpg", "jpeg"} else "png"
     mime = "image/jpeg" if ext == "jpg" else "image/png"
     return {

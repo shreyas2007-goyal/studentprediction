@@ -75,18 +75,16 @@ def load_dataset(dataset_name: str, uploaded_file=None) -> Tuple[Optional[pd.Dat
     - 'Custom' -> uploaded_file
     """
     try:
-        if dataset_name == "Mathematics":
-            if not config.STUDENT_MAT_PATH.exists():
-                return None, f"File {config.STUDENT_MAT_PATH} not found on disk."
-            df = load_csv_file(config.STUDENT_MAT_PATH)
-            return df, None
-            
-        elif dataset_name == "Portuguese":
-            if not config.STUDENT_POR_PATH.exists():
-                return None, f"File {config.STUDENT_POR_PATH} not found on disk."
-            df = load_csv_file(config.STUDENT_POR_PATH)
-            return df, None
-            
+        if dataset_name in ("Mathematics", "Portuguese"):
+            if dataset_name in _DATASET_CACHE:
+                return _DATASET_CACHE[dataset_name].copy(), None
+            path = config.STUDENT_MAT_PATH if dataset_name == "Mathematics" else config.STUDENT_POR_PATH
+            if not path.exists():
+                return None, f"File {path} not found on disk."
+            df = load_csv_file(path)
+            _DATASET_CACHE[dataset_name] = df
+            return df.copy(), None
+
         elif dataset_name == "Custom":
             if uploaded_file is None:
                 return None, "No custom dataset uploaded yet."

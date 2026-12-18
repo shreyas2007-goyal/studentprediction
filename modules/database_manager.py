@@ -7,7 +7,6 @@ from typing import Any, Dict, Optional
 import json
 import sqlite3
 from datetime import datetime
-import pandas as pd
 import config
 from modules import neon_db
 
@@ -144,8 +143,10 @@ def save_prediction(
 def get_all_predictions(
     search_query: Optional[str] = None,
     risk_filter: Optional[str] = None,
-) -> pd.DataFrame:
+):
     """Retrieves prediction history with optional search by reference ID and risk filter."""
+    import pandas as pd
+
     if neon_db.is_enabled():
         neon_db.ensure_schema("predictions", _PG_PRED_DDL)
         clauses = ["1=1"]
@@ -177,6 +178,20 @@ def get_all_predictions(
     df = pd.read_sql_query(query, conn, params=params)
     conn.close()
     return df
+
+
+def count_predictions() -> int:
+    """Fast count of saved predictions without importing pandas."""
+    if neon_db.is_enabled():
+        neon_db.ensure_schema("predictions", _PG_PRED_DDL)
+        row = neon_db.query_one("SELECT COUNT(*)::int AS cnt FROM predictions_history", [])
+        return int(row["cnt"]) if row and row.get("cnt") is not None else 0
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    row = cursor.execute("SELECT COUNT(*) FROM predictions_history").fetchone()
+    conn.close()
+    return int(row[0]) if row else 0
 
 
 def delete_prediction(record_id: int) -> bool:

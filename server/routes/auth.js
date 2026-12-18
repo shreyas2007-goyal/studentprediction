@@ -303,13 +303,40 @@ router.post('/google/sandbox', (req, res) => {
   });
 });
 
-// GET /api/auth/me -> Verifies stored session token
-router.get('/me', (req, res) => {
+// GET /api/auth/me -> Verifies stored session token & hydrates saved profile fields
+router.get('/me', async (req, res) => {
   const authHeader = req.headers.authorization || '';
-  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
+  const token = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : null;
   const decoded = verifySignedToken(token);
   if (!decoded) {
     return res.status(401).json({ success: false, error: 'Session expired or invalid.' });
+  }
+  try {
+    const dbUser = await User.findOne({ user_id: decoded.user_id }) || await User.findOne({ email: String(decoded.email || '').toLowerCase() });
+    if (dbUser) {
+      return res.json({
+        success: true,
+        user: {
+          user_id: dbUser.user_id || decoded.user_id,
+          email: dbUser.email || decoded.email,
+          name: dbUser.name || decoded.name,
+          phone: dbUser.phone || decoded.phone || '',
+          role: isPortalAdminUser({ ...decoded, role: dbUser.role || decoded.role }) ? 'admin' : 'student',
+          department: dbUser.department || decoded.department || 'Analytics',
+          authProvider: dbUser.authProvider || decoded.authProvider || 'local',
+          avatar: dbUser.avatar !== undefined ? dbUser.avatar : (decoded.avatar || null)
+        }
+      });
+    }
+    const pyRes = await axios.get(`${PYTHON_URL}/api/auth/profile`, {
+      headers: { Authorization: `Bearer ${token}` },
+      timeout: 4000
+    }).catch(() => null);
+    if (pyRes?.data?.success && pyRes.data.user) {
+      return res.json({ success: true, user: pyRes.data.user });
+    }
+  } catch {
+    // fallback safely to decoded claims
   }
   res.json({
     success: true,
@@ -317,12 +344,72 @@ router.get('/me', (req, res) => {
       user_id: decoded.user_id,
       email: decoded.email,
       name: decoded.name,
+      phone: decoded.phone || '',
       role: decoded.role,
       department: decoded.department,
       authProvider: decoded.authProvider || 'local',
       avatar: decoded.avatar || null
     }
   });
+});
+
+router.get('/profile', async (req, res) => {
+  const authHeader = req.headers.authorization || '';
+  const token = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : null;
+  const decoded = verifySignedToken(token);
+  if (!decoded) return res.status(401).json({ success: false, error: 'Authentication required.' });
+  try {
+    const pyRes = await axios.get(`${PYTHON_URL}/api/auth/profile`, {
+      headers: { Authorization: `Bearer ${token}` },
+      timeout: 5000
+    });
+    return res.json(pyRes.data);
+  } catch {
+    const dbUser = await User.findOne({ user_id: decoded.user_id });
+    return res.json({
+      success: true,
+      user: dbUser ? {
+        user_id: dbUser.user_id,
+        email: dbUser.email,
+        name: dbUser.name,
+        phone: dbUser.phone || '',
+        role: isPortalAdminUser(decoded) ? 'admin' : 'student',
+        department: dbUser.department || 'Analytics',
+        authProvider: decoded.authProvider || 'local',
+        avatar: dbUser.avatar || null
+      } : decoded
+    });
+  }
+});
+
+router.put('/profile', async (req, res) => {
+  const authHeader = req.headers.authorization || '';
+  const token = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : null;
+  const decoded = verifySignedToken(token);
+  if (!decoded) return res.status(401).json({ success: false, error: 'Authentication required.' });
+
+  if (decoded.authProvider === 'local') {
+    const dbUser = await User.findOne({ user_id: decoded.user_id });
+    if (dbUser) {
+      if (req.body?.name !== undefined) dbUser.name = String(req.body.name).replace(/[<>\r\n]/g, '').trim().slice(0, 64) || dbUser.name;
+      if (req.body?.phone !== undefined) dbUser.phone = String(req.body.phone).replace(/[\s()-]/g, '').slice(0, 20);
+      if (req.body?.department !== undefined) dbUser.department = String(req.body.department).replace(/[<>\r\n]/g, '').trim().slice(0, 48) || dbUser.department;
+      if (req.body?.avatar !== undefined) dbUser.avatar = req.body.avatar || null;
+      await dbUser.save();
+      return res.json(formatSessionResponse(dbUser, { profile_updated: true }));
+    }
+  }
+
+  try {
+    const pyRes = await axios.put(`${PYTHON_URL}/api/auth/profile`, req.body || {}, {
+      headers: { Authorization: `Bearer ${token}` },
+      timeout: 8000
+    });
+    return res.status(pyRes.status).json(pyRes.data);
+  } catch (err) {
+    const status = err.response?.status || 500;
+    return res.status(status).json(err.response?.data || { success: false, error: 'Failed to update profile.' });
+  }
 });
 
 module.exports = router;

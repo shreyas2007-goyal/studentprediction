@@ -449,39 +449,39 @@ export default function LoginPage({ onLoginSuccess }) {
       <div className="absolute bottom-[-120px] right-[-80px] w-[520px] h-[520px] rounded-full bg-[#8574F7]/30 blur-[130px] pointer-events-none"></div>
       <div className="absolute top-1/3 left-1/2 -translate-x-1/2 w-[360px] h-[360px] rounded-full bg-[#38BDF8]/15 blur-[110px] pointer-events-none"></div>
 
-      <div className="relative z-10 max-w-[1280px] w-full mx-auto px-5 sm:px-8 pt-6 pb-8 flex-1 flex flex-col justify-between">
+      <div className="relative z-10 max-w-[1280px] w-full mx-auto px-3.5 sm:px-6 pt-3 sm:pt-5 pb-4 flex-1 flex flex-col justify-between">
         {/* Top Brand Header Only — No navigation outside Login */}
         <div className="flex items-center justify-between">
-          <div className="backdrop-blur-xl bg-white/[0.07] border border-white/15 rounded-xl px-4 py-2 shadow-lg">
+          <div className="backdrop-blur-xl bg-white/[0.07] border border-white/15 rounded-xl px-3.5 py-1.5 shadow-lg">
             <BrandLogo size="md" variant="dark" showSubtitle />
           </div>
-          <div className="hidden sm:inline-flex items-center gap-1.5 backdrop-blur-xl bg-white/[0.06] border border-white/15 rounded-xl px-3.5 py-2 text-[11px] font-semibold text-slate-200">
+          <div className="hidden sm:inline-flex items-center gap-1.5 backdrop-blur-xl bg-white/[0.06] border border-white/15 rounded-xl px-3.5 py-1.5 text-[11px] font-semibold text-slate-200">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-300" />
             <span>Sign In Required</span>
           </div>
         </div>
 
         {/* Centered Frosted Glass Login Card */}
-        <div className="flex-1 flex items-center justify-center py-6">
+        <div className="flex-1 flex items-center justify-center py-3 sm:py-4">
           <div
-            className="w-full max-w-[430px] rounded-2xl p-7 text-white shadow-2xl border border-white/20"
+            className="w-full max-w-[405px] rounded-2xl p-5 sm:p-6 text-white shadow-2xl border border-white/20"
             style={{
               background: 'linear-gradient(155deg, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0.04) 100%)',
               backdropFilter: 'blur(24px)',
               WebkitBackdropFilter: 'blur(24px)'
             }}
           >
-            <div className="flex items-center justify-between mb-3 pb-3 border-b border-white/10">
-              <BrandLogo size="lg" variant="dark" showSubtitle />
+            <div className="flex items-center justify-between mb-2.5 pb-2.5 border-b border-white/10">
+              <BrandLogo size="md" variant="dark" showSubtitle />
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/[0.08] border border-white/15 text-[9px] font-bold uppercase tracking-widest text-slate-200">
                 <Lock className="w-2.5 h-2.5 text-blue-300" />
                 Portal
               </span>
             </div>
 
-            <h1 className="text-2xl font-bold tracking-tight text-white">Welcome back</h1>
-            <p className="text-xs text-slate-300/80 mt-0.5 mb-4">
-              Sign in with Email OTP, Google, Mobile OTP, or your account password.
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">Welcome back</h1>
+            <p className="text-[11px] sm:text-xs text-slate-300/80 mt-0.5 mb-3">
+              Sign in with Email OTP, Google, Mobile OTP, or password.
             </p>
 
             {/* Sign-In Method Switcher */}

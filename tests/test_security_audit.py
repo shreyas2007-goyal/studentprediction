@@ -547,3 +547,50 @@ def test_neon_postgres_adapter_and_secret_safety():
         assert r_health.json().get("database") == "neon-postgres"
 
         assert any("$1" in q for q, _ in executed)
+
+
+def test_user_profile_update_and_svg_script_blocked():
+    tok = _register_and_login()
+    # Clean PNG signature (minimal 1x1 header) succeeds for name, phone, and photo
+    png_b64 = "data:image/png;base64," + (
+        __import__("base64").b64encode(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde").decode()
+    )
+    r_ok = client.put(
+        "/api/auth/profile",
+        headers={"Authorization": f"Bearer {tok}"},
+        json={
+            "name": "Aarav Sharma",
+            "phone": "+919876543210",
+            "department": "Computer Science",
+            "avatar": png_b64,
+        },
+    )
+    assert r_ok.status_code == 200, r_ok.text
+    prof_user = r_ok.json()["user"]
+    assert prof_user["name"] == "Aarav Sharma"
+    assert prof_user["phone"] == "+919876543210"
+    assert prof_user["avatar"].startswith("data:image/png;base64,")
+    # Bearer token MUST stay compact (base64 avatar excluded from JWT header payload)
+    assert len(r_ok.json()["token"]) < 900
+
+    # /api/auth/me hydrates full profile photo and phone
+    r_me = client.get("/api/auth/me", headers={"Authorization": f"Bearer {r_ok.json()['token']}"})
+    assert r_me.status_code == 200
+    assert r_me.json()["user"]["phone"] == "+919876543210"
+    assert r_me.json()["user"]["avatar"].startswith("data:image/png;base64,")
+
+    # Malicious SVG/XSS avatar rejected cleanly (400)
+    r_svg = client.put(
+        "/api/auth/profile",
+        headers={"Authorization": f"Bearer {tok}"},
+        json={"avatar": "data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+PC9zdmc+"},
+    )
+    assert r_svg.status_code == 400
+
+    # Fake PNG magic header rejected cleanly (400)
+    r_fake = client.put(
+        "/api/auth/profile",
+        headers={"Authorization": f"Bearer {tok}"},
+        json={"avatar": "data:image/png;base64," + __import__("base64").b64encode(b"<script>evil</script>").decode()},
+    )
+    assert r_fake.status_code == 400

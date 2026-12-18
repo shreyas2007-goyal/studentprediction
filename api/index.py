@@ -19,9 +19,17 @@ if str(ROOT_DIR) not in sys.path:
 import config  # noqa: E402
 from fastapi import FastAPI, Request  # noqa: E402
 from fastapi.responses import JSONResponse, Response  # noqa: E402
-from app import app as ml_app  # noqa: E402
 from modules import auth_service, neon_db, telemetry_service  # noqa: E402
-from modules.database_manager import get_all_predictions, delete_prediction  # noqa: E402
+
+_LAZY_ML_APP = None
+
+
+def _get_ml_app():
+    global _LAZY_ML_APP
+    if _LAZY_ML_APP is None:
+        from app import app as imported_ml_app
+        _LAZY_ML_APP = imported_ml_app
+    return _LAZY_ML_APP
 
 app = FastAPI(title="Student Performance Vercel API")
 
@@ -33,7 +41,8 @@ async def _call_ml_app(
     query_string: bytes = b"",
     body: bytes = b"",
 ) -> Tuple[int, Dict[str, str], bytes]:
-    """Dispatches a request directly into the core FastAPI ML ASGI app in-process."""
+    """Dispatches a request directly into the core FastAPI ML ASGI app in-process (lazy-imported)."""
+    ml_app = _get_ml_app()
     raw_headers = []
     for k, v in headers_in.items():
         kl = k.lower()
@@ -160,7 +169,7 @@ async def stats(request: Request):
         return JSONResponse(status_code=st_code, content={"success": False, "code": err_body.get("code"), "error": err_body.get("message") or "Stats unavailable"})
 
     py_state = json.loads(raw.decode("utf-8"))
-    hist_df = get_all_predictions()
+    from modules.database_manager import count_predictions
     db_mode = "Neon Serverless PostgreSQL" if neon_db.is_enabled() else "Stateless Workspace Engine"
     return {
         "success": True,
@@ -171,7 +180,7 @@ async def stats(request: Request):
             "highRiskCount": py_state.get("fail_count", 0),
             "modRiskCount": 0,
             "lowRiskCount": py_state.get("pass_count", 0),
-            "totalPredictions": int(len(hist_df)),
+            "totalPredictions": int(count_predictions()),
             "activeCohort": py_state.get("active_dataset_name", "Mathematics"),
             "pythonState": py_state,
             "dbStatus": {"isConnected": True, "mode": db_mode},
@@ -517,14 +526,52 @@ async def auth_google_sandbox_disabled():
 @app.get("/api/auth/me")
 async def auth_me(request: Request):
     auth_h = request.headers.get("authorization") or ""
-    token = auth_h[7:] if auth_h.startswith("Bearer ") else None
+    token = auth_h[7:] if auth_h.lower().startswith("bearer ") else None
     decoded = auth_service.verify_token(token)
     if not decoded:
         return JSONResponse(status_code=401, content={"success": False, "error": "Session expired or invalid."})
     return {
         "success": True,
-        "user": {k: v for k, v in decoded.items() if k != "exp"},
+        "user": auth_service.get_user_profile_dict(decoded),
     }
+
+
+@app.get("/api/auth/profile")
+async def auth_profile_get(request: Request):
+    user = getattr(request.state, "user", None)
+    if not user:
+        return JSONResponse(status_code=401, content={"success": False, "error": "Authentication required."})
+    return {"success": True, "user": auth_service.get_user_profile_dict(user)}
+
+
+@app.put("/api/auth/profile")
+async def auth_profile_put(request: Request):
+    user = getattr(request.state, "user", None)
+    if not user:
+        return JSONResponse(status_code=401, content={"success": False, "error": "Authentication required."})
+    body = await _read_json_body(request)
+    try:
+        res = auth_service.update_user_profile(
+            decoded_user=user,
+            name=body.get("name") if "name" in body else None,
+            phone=body.get("phone") if "phone" in body else None,
+            department=body.get("department") if "department" in body else None,
+            avatar=body.get("avatar") if "avatar" in body else "__KEEP__",
+        )
+        _safe_record_telemetry(
+            headers=dict(request.headers),
+            client_host=request.client.host if request.client else None,
+            event_type="tab_view",
+            page_or_tab="profile",
+            action_detail="Updated user profile (name/contact/photo)",
+            user=res.get("user"),
+            **_tracking_meta_from_req(request, body),
+        )
+        return res
+    except (ValueError, PermissionError) as e:
+        return JSONResponse(status_code=400, content={"success": False, "error": str(e)})
+    except Exception:
+        return JSONResponse(status_code=500, content={"success": False, "error": "Failed to update profile."})
 
 
 # =====================================================================
@@ -634,6 +681,7 @@ async def list_predictions(
     page: int = 1,
     limit: int = 50,
 ):
+    from modules.database_manager import get_all_predictions
     risk_map = {
         "High Risk (At-Risk)": "High Risk",
         "Moderate Risk": "Moderate Risk",
@@ -738,6 +786,7 @@ async def create_prediction(request: Request):
 
 @app.delete("/api/predictions/{record_id}")
 async def remove_prediction(record_id: str):
+    from modules.database_manager import delete_prediction
     clean_id = str(record_id).replace("PRED-", "")
     try:
         ok = delete_prediction(int(clean_id))

@@ -558,6 +558,37 @@ async def py_phone_verify_otp(payload: Dict[str, Any]):
         return JSONResponse(status_code=500, content={"success": False, "error": "SMS verification failed."})
 
 
+@app.get("/api/auth/profile")
+async def py_auth_profile_get(request: Request):
+    user = getattr(request.state, "user", None)
+    if not user:
+        return JSONResponse(status_code=401, content={"success": False, "error": "Authentication required."})
+    return {"success": True, "user": auth_service.get_user_profile_dict(user)}
+
+
+@app.put("/api/auth/profile")
+async def py_auth_profile_put(request: Request):
+    user = getattr(request.state, "user", None)
+    if not user:
+        return JSONResponse(status_code=401, content={"success": False, "error": "Authentication required."})
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    try:
+        return auth_service.update_user_profile(
+            decoded_user=user,
+            name=body.get("name") if "name" in body else None,
+            phone=body.get("phone") if "phone" in body else None,
+            department=body.get("department") if "department" in body else None,
+            avatar=body.get("avatar") if "avatar" in body else "__KEEP__",
+        )
+    except (ValueError, PermissionError) as e:
+        return JSONResponse(status_code=400, content={"success": False, "error": str(e)})
+    except Exception:
+        return JSONResponse(status_code=500, content={"success": False, "error": "Failed to update profile."})
+
+
 @app.post("/api/auth/google/verify-otp")
 async def py_google_verify_otp(request: Request, payload: Dict[str, Any]):
     try:
@@ -1589,6 +1620,7 @@ async def generate_chart_image_api(payload: Dict[str, Any] = None):
         cat_col=payload.get("cat_col"),
         custom_title=payload.get("custom_title"),
         record_index=int(payload.get("record_index", 0) or 0),
+        dpi=int(payload.get("dpi", 125) or 125),
     )
 
     b64_str = base64.b64encode(img_res["bytes"]).decode("utf-8")

@@ -172,7 +172,7 @@ export default function SeabornGalleryCard({ mlState, title = 'Seaborn Statistic
       </div>
 
       {/* Rendered Plot Canvas */}
-      <div className="rounded-2xl border border-[#EDF1F7] bg-[#FAFBFD] p-3 flex items-center justify-center min-h-[300px]">
+      <div className="rounded-2xl border border-[#EDF1F7] bg-[#FAFBFD] p-2.5 flex items-center justify-center min-h-[220px]">
         {loading ? (
           <span className="text-xs font-semibold text-[#5267F2]">Rendering Seaborn visualization...</span>
         ) : errMsg ? (
@@ -181,7 +181,7 @@ export default function SeabornGalleryCard({ mlState, title = 'Seaborn Statistic
           <img
             src={imgSrc}
             alt={`Seaborn ${chartType}`}
-            className="max-w-full max-h-[500px] rounded-xl object-contain bg-white shadow-sm"
+            className="max-w-full max-h-[380px] rounded-xl object-contain bg-white shadow-sm"
           />
         ) : null}
       </div>

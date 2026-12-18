@@ -240,23 +240,40 @@ export default function DatasetManager({
   const isTargetNumeric = (mlState?.numerical_columns || []).includes(targetCol);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       {/* Banner Feedback */}
       {statusBanner && (
-        <div className="p-3.5 rounded-xl bg-[#EAF8F1] border border-[#CAEDDC] text-[#289E68] text-xs font-semibold flex items-center gap-2">
+        <div className="p-3 rounded-xl bg-[#EAF8F1] border border-[#CAEDDC] text-[#289E68] text-xs font-semibold flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
           <span>{statusBanner}</span>
         </div>
       )}
       {uploadError && (
-        <div className="p-3.5 rounded-xl bg-[#FCEFEB] border border-[#F8D4CD] text-[#D95344] text-xs font-semibold flex items-center gap-2">
+        <div className="p-3 rounded-xl bg-[#FCEFEB] border border-[#F8D4CD] text-[#D95344] text-xs font-semibold flex items-center gap-2">
           <AlertCircle className="w-4 h-4 flex-shrink-0" />
           <span>{uploadError}</span>
         </div>
       )}
 
+      {/* PREDEFINED DATASETS & UNIVERSAL CUSTOM DATASET GUIDE */}
+      <div className="sa-card p-4 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm sm:text-base font-extrabold text-[#1D2433] flex items-center gap-2">
+            <FileSpreadsheet className="w-4 h-4 text-[#5267F2]" />
+            Preloaded Student Datasets ({datasetsCatalog.length} Built-in + Kaggle) &amp; Universal Custom Upload
+          </h2>
+          <span className="text-[11px] font-semibold text-[#289E68] bg-[#EAF8F1] px-2.5 py-0.5 rounded-full">
+            Supports CSV, XLSX, XLS, TXT &amp; DOCX
+          </span>
+        </div>
+        <p className="text-xs text-[#525E75] leading-relaxed">
+          Ready-to-use predefined datasets include UCI <strong>Mathematics</strong> (395 rows) and <strong>Portuguese</strong> (649 rows), plus 6 Kaggle student prediction datasets (<strong>StudentPerformanceFactors</strong> · 6,607 rows, <strong>Student_Performance</strong> · 10,000 rows, <strong>Student_performance_data</strong> · 2,392 rows, <strong>student_habits_performance</strong> · 1,000 rows, <strong>StudentsPerformance</strong> · 1,000 rows, and <strong>xAPI-Edu-Data</strong> · 480 rows).
+          Upload <strong>any custom student prediction dataset</strong> below and the pipeline automatically detects target outcomes, numeric/categorical columns, cleaning, charts, training, and predictions.
+        </p>
+      </div>
+
       {/* RANDOM DATASET & LIVE TRAINING BAR */}
-      <div className="sa-card p-5 space-y-4">
+      <div className="sa-card p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-extrabold text-[#1D2433] flex items-center gap-2">

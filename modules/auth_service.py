@@ -356,20 +356,26 @@ def _mark_challenge_used(cid: str, exp_ms: float) -> None:
 
 def build_session_response(user: Dict[str, Any], extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     effective_role = _normalize_role_for_user(user)
+    raw_avatar = user.get("avatar")
+    # Keep large base64 avatars out of Bearer JWT headers (prevents 431 header overflow); hydrate via /api/auth/me & profile
+    jwt_avatar = raw_avatar if (isinstance(raw_avatar, str) and raw_avatar.startswith("https://") and len(raw_avatar) < 400) else None
     payload = {
         "user_id": user["user_id"],
         "email": user["email"],
         "name": user["name"],
+        "phone": user.get("phone") or "",
         "role": effective_role,
         "department": user.get("department", "Analytics"),
         "authProvider": user.get("authProvider", "local"),
-        "avatar": user.get("avatar"),
+        "avatar": jwt_avatar,
         "exp": int(time.time() * 1000) + 24 * 60 * 60 * 1000,
     }
+    user_out = {k: v for k, v in payload.items() if k != "exp"}
+    user_out["avatar"] = raw_avatar
     res: Dict[str, Any] = {
         "success": True,
         "token": sign_payload(payload),
-        "user": {k: v for k, v in payload.items() if k != "exp"},
+        "user": user_out,
     }
     if extra:
         res.update(extra)
@@ -907,13 +913,114 @@ def verify_google_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
         if existing.get("authProvider") != provider_val:
             existing["authProvider"] = provider_val
             changed = True
-        if clean_name and existing.get("name") != clean_name:
+        if not existing.get("name") and clean_name:
             existing["name"] = clean_name
             changed = True
-        if profile_pic and existing.get("avatar") != profile_pic:
+        elif parsed.get("sub") and clean_name and existing.get("name") != clean_name and not existing.get("profileCustomized"):
+            existing["name"] = clean_name
+            changed = True
+        if profile_pic and not existing.get("avatar"):
             existing["avatar"] = profile_pic
             changed = True
         if changed:
             _save_users(users)
 
     return build_session_response(existing, extra={"otp_verified": True})
+
+
+def _validate_profile_avatar(raw_avatar: Optional[str]) -> Optional[str]:
+    if raw_avatar is None or str(raw_avatar).strip() == "":
+        return None
+    val = str(raw_avatar).strip()
+    if val.startswith("https://") and len(val) <= 400 and not re.search(r"[\r\n<>\"'\\s]", val):
+        return val
+    m = re.match(r"^data:image/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$", val, re.IGNORECASE)
+    if not m:
+        raise ValueError("Profile photo must be a PNG, JPEG, or WebP image (SVG and scripts are blocked).")
+    if len(val) > 320_000:
+        raise ValueError("Profile photo is too large (max ~240 KB after compression).")
+    try:
+        raw_bytes = base64.b64decode(m.group(2), validate=True)
+    except Exception:
+        raise ValueError("Invalid base64 image payload.")
+    if len(raw_bytes) < 12 or len(raw_bytes) > 250_000:
+        raise ValueError("Profile photo size out of allowed bounds.")
+    fmt = m.group(1).lower()
+    if fmt == "png" and not raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("Uploaded PNG signature does not match a valid PNG image.")
+    if fmt in {"jpg", "jpeg"} and not raw_bytes.startswith(b"\xff\xd8\xff"):
+        raise ValueError("Uploaded JPEG signature does not match a valid JPEG image.")
+    if fmt == "webp" and not (raw_bytes.startswith(b"RIFF") and raw_bytes[8:12] == b"WEBP"):
+        raise ValueError("Uploaded WebP signature does not match a valid WebP image.")
+    return f"data:image/{'jpeg' if fmt == 'jpg' else fmt};base64,{m.group(2)}"
+
+
+def get_user_profile_dict(decoded_user: Dict[str, Any]) -> Dict[str, Any]:
+    users = _load_users()
+    uid = str(decoded_user.get("user_id") or "")
+    email = str(decoded_user.get("email") or "").lower()
+    rec = users.get(uid) or next((u for u in users.values() if u.get("email", "").lower() == email), None)
+    base = {k: v for k, v in decoded_user.items() if k != "exp"}
+    if rec:
+        base.update({
+            "name": rec.get("name") or base.get("name") or "",
+            "phone": rec.get("phone") or "",
+            "department": rec.get("department") or base.get("department") or "Analytics",
+            "avatar": rec.get("avatar") if rec.get("avatar") is not None else base.get("avatar"),
+            "role": _normalize_role_for_user(rec),
+        })
+    return base
+
+
+def update_user_profile(
+    decoded_user: Dict[str, Any],
+    name: Optional[str] = None,
+    phone: Optional[str] = None,
+    department: Optional[str] = None,
+    avatar: Optional[str] = "__KEEP__",
+) -> Dict[str, Any]:
+    uid = str(decoded_user.get("user_id") or "").strip()
+    if not uid:
+        raise PermissionError("Invalid authenticated user.")
+
+    users = _load_users()
+    email = str(decoded_user.get("email") or "").strip().lower()
+    rec = users.get(uid) or next((u for u in users.values() if u.get("email", "").lower() == email), None)
+    if not rec:
+        rec = {
+            "user_id": uid,
+            "email": email,
+            "name": decoded_user.get("name") or "Portal User",
+            "role": _normalize_role_for_user(decoded_user),
+            "department": decoded_user.get("department") or "Analytics",
+            "authProvider": decoded_user.get("authProvider") or "local",
+            "avatar": decoded_user.get("avatar"),
+            "passwordHash": "",
+            "phone": decoded_user.get("phone") or "",
+        }
+        users[uid] = rec
+
+    if name is not None:
+        clean_name = re.sub(r"[<>\r\n]", "", str(name).strip())[:64]
+        if len(clean_name) < 2:
+            raise ValueError("Full name must be at least 2 characters.")
+        rec["name"] = clean_name
+        rec["profileCustomized"] = True
+
+    if phone is not None:
+        clean_phone = re.sub(r"[\s()\-]", "", str(phone).strip())
+        if clean_phone and not re.match(r"^\+?[0-9]{7,15}$", clean_phone):
+            raise ValueError("Enter a valid phone number (7-15 digits, optional leading +).")
+        rec["phone"] = clean_phone
+
+    if department is not None:
+        clean_dept = re.sub(r"[<>\r\n]", "", str(department).strip())[:48]
+        if clean_dept:
+            rec["department"] = clean_dept
+
+    if avatar != "__KEEP__":
+        rec["avatar"] = _validate_profile_avatar(avatar)
+
+    rec["role"] = _normalize_role_for_user(rec)
+    _save_users(users)
+    return build_session_response(rec, extra={"profile_updated": True})

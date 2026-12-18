@@ -240,6 +240,8 @@ export const verifyPhoneOtp = (payload) => api.post('/auth/phone/verify-otp', wi
 export const checkAuthSession = (token) => api.get('/auth/me', {
   headers: { Authorization: `Bearer ${token}` }
 }).then(res => res.data);
+export const getUserProfile = () => api.get('/auth/profile').then(res => res.data);
+export const updateUserProfile = (payload) => api.put('/auth/profile', withClientMeta(payload)).then(res => res.data);
 
 export const isPortalAdmin = (user) => Boolean(
   user &&
