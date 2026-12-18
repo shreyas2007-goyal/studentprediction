@@ -19,7 +19,10 @@ router.get('/', async (req, res) => {
     let activeCohort = 'Mathematics';
     let pythonState = null;
     try {
-      const pyRes = await axios.get(`${pythonUrl}/api/state`, { timeout: 2000 });
+      const hdrs = {};
+      if (req.headers.authorization) hdrs.Authorization = req.headers.authorization;
+      if (req.headers['x-workspace-id']) hdrs['X-Workspace-Id'] = req.headers['x-workspace-id'];
+      const pyRes = await axios.get(`${pythonUrl}/api/state`, { timeout: 2000, headers: hdrs });
       if (pyRes.status === 200) {
         pythonStatus = 'Online (Scikit-Learn)';
         pythonState = pyRes.data;

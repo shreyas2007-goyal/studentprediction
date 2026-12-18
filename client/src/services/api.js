@@ -94,18 +94,26 @@ const api = axios.create({
   }
 });
 
-// Attach workspace + active dataset headers on every request
+// Attach workspace + active dataset + Bearer auth headers on every request
 api.interceptors.request.use((config) => {
   config.headers = config.headers || {};
   config.headers['X-Workspace-Id'] = getWorkspaceId();
   if (activeDatasetMeta.id) config.headers['X-Dataset-Id'] = activeDatasetMeta.id;
   if (activeDatasetMeta.version) config.headers['X-Dataset-Version'] = activeDatasetMeta.version;
+  try {
+    const token = localStorage.getItem('campus_token');
+    if (token && !config.headers.Authorization) {
+      config.headers.Authorization = `Bearer ${token}`;
+    }
+  } catch {
+    // ignore storage access issues
+  }
   return config;
 });
 
 let pendingSyncPromise = null;
 
-// Handle Vercel serverless cold container re-hydration transparently
+// Handle Vercel serverless cold container re-hydration & expired auth transparently
 api.interceptors.response.use(
   (response) => {
     if (
@@ -124,6 +132,16 @@ api.interceptors.response.use(
   async (error) => {
     const original = error.config;
     const status = error.response?.status;
+    if (status === 401 && !original?.url?.includes('/auth/')) {
+      try {
+        localStorage.removeItem('campus_token');
+        localStorage.removeItem('campus_user');
+        window.dispatchEvent(new CustomEvent('sp-auth-expired'));
+      } catch {
+        // ignore
+      }
+      return Promise.reject(error);
+    }
     let errCode = error.response?.data?.code;
     if (!errCode && status === 409 && error.response?.data instanceof Blob) {
       try {
@@ -143,11 +161,18 @@ api.interceptors.response.use(
       const snap = inMemorySnapshot || (activeDatasetMeta.id ? { dataset_id: activeDatasetMeta.id } : null);
       if (snap) {
         if (!pendingSyncPromise) {
+          let syncAuth = null;
+          try {
+            syncAuth = localStorage.getItem('campus_token');
+          } catch {
+            syncAuth = null;
+          }
           pendingSyncPromise = axios
             .post('/api/ml/workspace/sync', snap, {
               headers: {
                 'Content-Type': 'application/json',
                 'X-Workspace-Id': getWorkspaceId(),
+                ...(syncAuth ? { Authorization: `Bearer ${syncAuth}` } : {}),
                 ...(activeDatasetMeta.id ? { 'X-Dataset-Id': activeDatasetMeta.id } : {}),
                 ...(activeDatasetMeta.version ? { 'X-Dataset-Version': activeDatasetMeta.version } : {})
               }
@@ -193,7 +218,8 @@ export const registerAccount = (payload) => api.post('/auth/register', payload).
 export const getGoogleAuthConfig = () => api.get('/auth/google/config').then(res => res.data);
 export const saveGoogleAuthConfig = (clientId) => api.post('/auth/google/config', { clientId }).then(res => res.data);
 export const loginWithGoogleToken = (payload) => api.post('/auth/google', payload).then(res => res.data);
-export const loginWithGoogleSandbox = (payload) => api.post('/auth/google/sandbox', payload).then(res => res.data);
+export const requestGoogleOtp = (payload) => api.post('/auth/google/send-otp', payload).then(res => res.data);
+export const verifyGoogleOtp = (payload) => api.post('/auth/google/verify-otp', payload).then(res => res.data);
 export const checkAuthSession = (token) => api.get('/auth/me', {
   headers: { Authorization: `Bearer ${token}` }
 }).then(res => res.data);

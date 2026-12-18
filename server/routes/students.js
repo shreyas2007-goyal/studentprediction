@@ -109,7 +109,9 @@ router.post('/:id/predict', async (req, res) => {
       student_id: student.student_id,
       student_name: student.name,
       mode,
-      inputs: features
+      inputs: features,
+      authHeader: req.headers.authorization || null,
+      workspaceId: req.headers['x-workspace-id'] || null
     });
 
     const predRecord = await Prediction.create({

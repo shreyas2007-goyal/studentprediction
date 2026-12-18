@@ -23,10 +23,13 @@ except ImportError:
     Jinja2Templates = None
 import pandas as pd
 import numpy as np
-import uvicorn
+try:
+    import uvicorn
+except ImportError:
+    uvicorn = None
 
 import config
-from modules import dataset_manager, model_store
+from modules import auth_service, dataset_manager, model_store
 from modules.data_loader import (
     load_dataset,
     get_dataset_metadata,
@@ -271,6 +274,21 @@ async def workspace_isolation_middleware(request: Request, call_next):
     t3 = model_store.CURRENT_MODEL_WS_ID.set(ws_id)
     try:
         path = request.url.path
+        public_paths = {
+            "/api/health",
+            "/api/auth/google/send-otp",
+            "/api/auth/google/verify-otp",
+        }
+        if path.startswith("/api/") and path not in public_paths:
+            auth_h = request.headers.get("authorization") or ""
+            token = auth_h[7:].strip() if auth_h.lower().startswith("bearer ") else None
+            decoded = auth_service.verify_token(token)
+            if not decoded:
+                return JSONResponse(
+                    status_code=401,
+                    content={"status": "error", "message": "Authentication required."},
+                )
+
         skip_sync_paths = {
             "/api/workspace/sync",
             "/api/dataset/upload",
@@ -278,6 +296,8 @@ async def workspace_isolation_middleware(request: Request, call_next):
             "/api/dataset/random",
             "/api/dataset/list",
             "/api/health",
+            "/api/auth/google/send-otp",
+            "/api/auth/google/verify-otp",
         }
         req_ds_id = request.headers.get("X-Dataset-Id")
         req_ds_ver = request.headers.get("X-Dataset-Version")
@@ -310,7 +330,11 @@ async def workspace_isolation_middleware(request: Request, call_next):
                             "message": "Workspace dataset synchronization required.",
                         },
                     )
-        return await call_next(request)
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        return response
     finally:
         model_store.CURRENT_MODEL_WS_ID.reset(t3)
         dataset_manager.CURRENT_WS_ID.reset(t2)
@@ -424,6 +448,46 @@ async def index(request: Request):
     if html_file.exists():
         return HTMLResponse(content=html_file.read_text(encoding="utf-8"))
     return HTMLResponse(content="<h1>ML Backend Active on Port 8501</h1>")
+
+
+@app.post("/api/auth/google/send-otp")
+async def py_google_send_otp(request: Request, payload: Dict[str, Any]):
+    client_ip = request.client.host if request.client else "unknown"
+    try:
+        return auth_service.request_google_otp(
+            email=payload.get("email"),
+            name=payload.get("name"),
+            id_token=payload.get("id_token"),
+            access_token=payload.get("access_token"),
+            client_ip=client_ip,
+        )
+    except auth_service.MailDeliveryNotConfiguredError as e:
+        return JSONResponse(status_code=503, content={"success": False, "code": "OTP_MAIL_UNCONFIGURED", "error": str(e)})
+    except auth_service.RateLimitError as e:
+        return JSONResponse(status_code=429, content={"success": False, "error": str(e)})
+    except PermissionError as e:
+        return JSONResponse(status_code=401, content={"success": False, "error": str(e)})
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"success": False, "error": str(e)})
+    except Exception:
+        return JSONResponse(status_code=500, content={"success": False, "error": "Failed to send verification OTP."})
+
+
+@app.post("/api/auth/google/verify-otp")
+async def py_google_verify_otp(payload: Dict[str, Any]):
+    try:
+        return auth_service.verify_google_otp(
+            challenge_token=str(payload.get("challenge_token") or ""),
+            otp_code=str(payload.get("otp") or ""),
+        )
+    except auth_service.RateLimitError as e:
+        return JSONResponse(status_code=429, content={"success": False, "error": str(e)})
+    except PermissionError as e:
+        return JSONResponse(status_code=401, content={"success": False, "error": str(e)})
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"success": False, "error": str(e)})
+    except Exception:
+        return JSONResponse(status_code=500, content={"success": False, "error": "OTP verification failed."})
 
 
 # =====================================================================
@@ -736,17 +800,21 @@ async def upload_dataset_multi(
     dataset_name: Optional[str] = Form(None),
     sheet_name: Optional[str] = Form(None),
 ):
-    """Ingests ANY .csv, .txt, .xlsx, .xls, or .docx dataset, registers it persistently, and activates it."""
+    """Ingests ANY validated .csv, .txt, .xlsx, .xls, or .docx dataset, registers it persistently, and activates it."""
     contents = await file.read()
+    if len(contents) > dataset_manager.MAX_UPLOAD_BYTES:
+        return JSONResponse(status_code=413, content={"status": "error", "message": "Uploaded file exceeds 10 MB limit."})
     try:
         df, extra_meta = parse_uploaded_file(file.filename or "dataset.csv", contents, sheet_name=sheet_name)
     except Exception as e:
         return JSONResponse(status_code=400, content={"status": "error", "message": str(e)})
 
-    chosen_name = (dataset_name or "").strip() or Path(file.filename or "Custom_Dataset").stem
+    safe_fname = extra_meta.get("safe_filename") or dataset_manager.sanitize_filename(file.filename)
+    raw_ds_name = (dataset_name or "").strip() or Path(safe_fname).stem
+    chosen_name = re.sub(r"[<>\"'`\r\n]", "", raw_ds_name)[:64].strip() or "Custom_Dataset"
     entry = register_uploaded_dataset(
         name=chosen_name,
-        filename=file.filename or "dataset.csv",
+        filename=safe_fname,
         df=df,
         file_type=extra_meta.get("file_type", "csv"),
     )

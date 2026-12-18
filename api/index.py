@@ -84,6 +84,49 @@ async def _call_ml_app(
     return status_code, resp_headers, b"".join(chunks)
 
 
+@app.middleware("http")
+async def security_and_auth_middleware(request: Request, call_next):
+    path = request.url.path
+    public_exact = {
+        "/api/health",
+        "/api/auth/login",
+        "/api/auth/register",
+        "/api/auth/google",
+        "/api/auth/google/send-otp",
+        "/api/auth/google/verify-otp",
+        "/api/auth/google/sandbox",
+        "/api/auth/me",
+    }
+    if path == "/api/auth/google/config" and request.method == "GET":
+        is_public = True
+    elif path in public_exact:
+        is_public = True
+    elif not path.startswith("/api/"):
+        is_public = True
+    else:
+        is_public = False
+
+    if not is_public:
+        auth_h = request.headers.get("authorization") or ""
+        token = auth_h[7:].strip() if auth_h.lower().startswith("bearer ") else None
+        decoded = auth_service.verify_token(token)
+        if not decoded:
+            return JSONResponse(
+                status_code=401,
+                content={"success": False, "error": "Authentication required. Please sign in."},
+            )
+        request.state.user = decoded
+
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    if path.startswith("/api/auth/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 # =====================================================================
 # HEALTH & WORKSPACE TELEMETRY
 # =====================================================================
@@ -137,6 +180,14 @@ async def google_cfg_get():
 
 @app.post("/api/auth/google/config")
 async def google_cfg_post(request: Request):
+    auth_h = request.headers.get("authorization") or ""
+    token = auth_h[7:].strip() if auth_h.lower().startswith("bearer ") else None
+    decoded = auth_service.verify_token(token)
+    if not decoded:
+        return JSONResponse(status_code=401, content={"success": False, "error": "Admin authentication required."})
+    if decoded.get("role") != "admin":
+        return JSONResponse(status_code=403, content={"success": False, "error": "Admin privileges required to modify OAuth configuration."})
+
     body = await request.json()
     raw = str(body.get("clientId") or "").strip()
     if raw and ".apps.googleusercontent.com" not in raw:
@@ -148,9 +199,9 @@ async def google_cfg_post(request: Request):
 @app.post("/api/auth/login")
 async def auth_login(request: Request):
     body = await request.json()
-    ident = str(body.get("identifier") or "")
+    ident = str(body.get("identifier") or "").strip()
     pwd = str(body.get("password") or "")
-    if not ident or not pwd:
+    if not ident or not pwd or not pwd.strip():
         return JSONResponse(status_code=400, content={"success": False, "error": "User ID / Email and password are required."})
     res = auth_service.authenticate_local(ident, pwd)
     if not res:
@@ -161,9 +212,9 @@ async def auth_login(request: Request):
 @app.post("/api/auth/register")
 async def auth_register(request: Request):
     body = await request.json()
-    uid = str(body.get("user_id") or "")
-    email = str(body.get("email") or "")
-    name = str(body.get("name") or "")
+    uid = str(body.get("user_id") or "").strip()
+    email = str(body.get("email") or "").strip()
+    name = str(body.get("name") or "").strip()
     pwd = str(body.get("password") or "")
     dept = str(body.get("department") or "Analytics")
     if not uid or not email or not name or not pwd:
@@ -172,31 +223,83 @@ async def auth_register(request: Request):
         res = auth_service.register_local(uid, email, name, pwd, dept)
         return JSONResponse(status_code=201, content=res)
     except ValueError as e:
-        return JSONResponse(status_code=409, content={"success": False, "error": str(e)})
+        status = 409 if "already" in str(e).lower() else 400
+        return JSONResponse(status_code=status, content={"success": False, "error": str(e)})
+
+
+def _get_client_ip(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for") or ""
+    if fwd:
+        return fwd.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
 
 
 @app.post("/api/auth/google")
 async def auth_google(request: Request):
     body = await request.json()
     try:
-        return auth_service.verify_google_credentials(
+        return auth_service.request_google_otp(
             id_token=body.get("id_token"),
             access_token=body.get("access_token"),
+            client_ip=_get_client_ip(request),
         )
+    except auth_service.MailDeliveryNotConfiguredError as e:
+        return JSONResponse(status_code=503, content={"success": False, "code": "OTP_MAIL_UNCONFIGURED", "error": str(e)})
+    except auth_service.RateLimitError as e:
+        return JSONResponse(status_code=429, content={"success": False, "error": str(e)})
     except (PermissionError, ValueError) as e:
         return JSONResponse(status_code=401, content={"success": False, "error": str(e)})
-    except Exception as e:
-        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
+    except Exception:
+        return JSONResponse(status_code=500, content={"success": False, "error": "Google verification service failed."})
+
+
+@app.post("/api/auth/google/send-otp")
+async def auth_google_send_otp(request: Request):
+    body = await request.json()
+    try:
+        return auth_service.request_google_otp(
+            email=body.get("email"),
+            name=body.get("name"),
+            id_token=body.get("id_token"),
+            access_token=body.get("access_token"),
+            client_ip=_get_client_ip(request),
+        )
+    except auth_service.MailDeliveryNotConfiguredError as e:
+        return JSONResponse(status_code=503, content={"success": False, "code": "OTP_MAIL_UNCONFIGURED", "error": str(e)})
+    except auth_service.RateLimitError as e:
+        return JSONResponse(status_code=429, content={"success": False, "error": str(e)})
+    except PermissionError as e:
+        return JSONResponse(status_code=401, content={"success": False, "error": str(e)})
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"success": False, "error": str(e)})
+    except Exception:
+        return JSONResponse(status_code=500, content={"success": False, "error": "Failed to deliver OTP verification email."})
+
+
+@app.post("/api/auth/google/verify-otp")
+async def auth_google_verify_otp(request: Request):
+    body = await request.json()
+    try:
+        return auth_service.verify_google_otp(
+            challenge_token=str(body.get("challenge_token") or ""),
+            otp_code=str(body.get("otp") or ""),
+        )
+    except auth_service.RateLimitError as e:
+        return JSONResponse(status_code=429, content={"success": False, "error": str(e)})
+    except PermissionError as e:
+        return JSONResponse(status_code=401, content={"success": False, "error": str(e)})
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"success": False, "error": str(e)})
+    except Exception:
+        return JSONResponse(status_code=500, content={"success": False, "error": "OTP verification failed."})
 
 
 @app.post("/api/auth/google/sandbox")
-async def auth_google_sandbox(request: Request):
-    body = await request.json()
-    email = str(body.get("email") or "student.demo@gmail.com")
-    name = str(body.get("name") or "Alex Rivera")
-    if "@" not in email:
-        return JSONResponse(status_code=400, content={"success": False, "error": "Please provide a valid email address."})
-    return auth_service.authenticate_google_sandbox(email, name)
+async def auth_google_sandbox_disabled():
+    return JSONResponse(
+        status_code=410,
+        content={"success": False, "error": "Unverified Google sandbox login is disabled. Complete Gmail OTP verification."},
+    )
 
 
 @app.get("/api/auth/me")

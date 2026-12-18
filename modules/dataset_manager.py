@@ -7,8 +7,10 @@ import contextvars
 import csv
 import io
 import json
+import os
 import re
 import uuid
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
@@ -21,6 +23,148 @@ import config
 from modules.model_store import get_trained_status_map
 
 CURRENT_WS_ID: contextvars.ContextVar[str] = contextvars.ContextVar("ws_id", default="default")
+
+ALLOWED_UPLOAD_EXTENSIONS = {".csv", ".tsv", ".txt", ".xlsx", ".xls", ".docx"}
+BLOCKED_DOUBLE_EXTENSIONS = {
+    ".exe", ".dll", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse",
+    ".sh", ".py", ".php", ".html", ".htm", ".svg", ".docm", ".xlsm", ".pptm",
+    ".scr", ".hta", ".msi", ".jar", ".com", ".pif", ".cpl",
+}
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB ceiling per upload
+MAX_ZIP_ENTRIES = 250
+MAX_ZIP_UNCOMPRESSED_BYTES = 25 * 1024 * 1024  # 25 MB zip-bomb defense
+MAX_ZIP_RATIO = 50
+MAX_ROWS = 50000
+MAX_COLS = 100
+
+_EXEC_MAGIC_PREFIXES = (
+    b"MZ",              # Windows PE/EXE/DLL
+    b"\x7fELF",         # Linux ELF binary
+    b"\xfe\xed\xfa\xce",
+    b"\xfe\xed\xfa\xcf",
+    b"\xce\xfa\xed\xfe",
+    b"\xcf\xfa\xed\xfe",
+    b"\xca\xfe\xba\xbe",  # Mach-O universal / Java class
+    b"#!",              # Unix shell/script shebang
+)
+
+_ACTIVE_SCRIPT_RE = re.compile(
+    r"(<\s*script\b|<\s*/\s*script|<!\s*doctype\s+html|<\s*html\b|<\s*iframe\b|"
+    r"<\s*object\b|<\s*embed\b|<\s*svg\b|<\?\s*php\b|<%|javascript:|vbscript:|"
+    r"\bon(?:load|error|click|mouseover|focus)\s*=|\bcmd\.exe\b|\bpowershell(?:\.exe)?\b|"
+    r"\bdocument\.cookie\b|\bwindow\.location\b|\bDDEAUTO\b|\bINCLUDEPICTURE\b)",
+    re.IGNORECASE,
+)
+
+_XXE_RE = re.compile(rb"<!\s*(DOCTYPE|ENTITY)\b", re.IGNORECASE)
+_EXTERNAL_REL_RE = re.compile(rb'TargetMode\s*=\s*["\']External["\']', re.IGNORECASE)
+_FORMULA_TRIGGER_RE = re.compile(r"^[\s]*[=@\t\r]|^[\s]*[+\-][A-Za-z(|!]")
+_HTML_TAG_RE = re.compile(r"<[^>]{1,120}>")
+
+
+def sanitize_filename(raw_name: Optional[str]) -> str:
+    """Strips directory traversal and control bytes from uploaded filenames."""
+    base = Path(str(raw_name or "dataset.csv").replace("\x00", "").replace("\\", "/")).name
+    clean = re.sub(r"[^A-Za-z0-9._ -]", "_", base).strip(" .")
+    return clean or "dataset.csv"
+
+
+def _sanitize_cell_value(val: Any) -> Any:
+    """Neutralizes script tags and spreadsheet DDE/formula injection payloads in cells."""
+    if not isinstance(val, str):
+        return val
+    s = val.strip().strip('"').strip("'")
+    if not s:
+        return s
+    if _ACTIVE_SCRIPT_RE.search(s):
+        raise ValueError("Security block: active script or malicious markup detected inside dataset cell.")
+    # Allow clean numeric strings (including negative numbers like -4.5 or +3.2)
+    try:
+        float(s)
+        return s
+    except ValueError:
+        pass
+    if _FORMULA_TRIGGER_RE.match(s) or s.lstrip().startswith(("+", "-", "=", "@")):
+        # Neutralize Excel/CSV DDE formula injection cleanly while keeping visible value
+        s = re.sub(r"^[=+\-@\t\r]+", "", s).strip()
+        return _HTML_TAG_RE.sub("", s)
+    return _HTML_TAG_RE.sub("", s)
+
+
+def _inspect_zip_container(file_bytes: bytes, ext: str) -> None:
+    """Inspects .docx/.xlsx ZIP archives for zip-bombs, VBA macros, executables, XXE, and external template links."""
+    if not file_bytes.startswith(b"PK\x03\x04"):
+        raise ValueError(f"Security block: invalid {ext} archive signature (file does not match expected Office OpenXML format).")
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(file_bytes))
+    except zipfile.BadZipFile:
+        raise ValueError(f"Corrupted or malformed {ext} archive rejected.")
+
+    with zf:
+        infos = zf.infolist()
+        if len(infos) == 0 or len(infos) > MAX_ZIP_ENTRIES:
+            raise ValueError(f"Security block: abnormal archive entry count ({len(infos)}) inside {ext}.")
+
+        total_uncompressed = 0
+        for info in infos:
+            entry_name = info.filename.replace("\\", "/")
+            lower_entry = entry_name.lower()
+            if ".." in entry_name.split("/") or entry_name.startswith("/"):
+                raise ValueError("Security block: zip-slip path traversal detected inside document archive.")
+            if any(bad in lower_entry for bad in ("vbaproject", "activex", "embeddings/", "macros/")):
+                raise ValueError(f"Security block: active macros or embedded objects ('{entry_name}') are forbidden.")
+            if any(lower_entry.endswith(bad_ext) for bad_ext in BLOCKED_DOUBLE_EXTENSIONS):
+                raise ValueError(f"Security block: embedded executable/script entry ('{entry_name}') is forbidden.")
+
+            total_uncompressed += info.file_size
+            if total_uncompressed > MAX_ZIP_UNCOMPRESSED_BYTES:
+                raise ValueError("Security block: archive uncompressed payload exceeds 25 MB safety limit.")
+            if info.compress_size > 0 and (info.file_size / info.compress_size) > MAX_ZIP_RATIO and info.file_size > 1024 * 1024:
+                raise ValueError("Security block: suspicious compression ratio (potential zip-bomb) rejected.")
+
+            if lower_entry.endswith((".xml", ".rels")) and info.file_size <= 10 * 1024 * 1024:
+                xml_data = zf.read(info.filename)
+                if _XXE_RE.search(xml_data):
+                    raise ValueError("Security block: XML External Entity / DOCTYPE declaration blocked inside document.")
+                if lower_entry.endswith(".rels") and _EXTERNAL_REL_RE.search(xml_data):
+                    raise ValueError("Security block: external remote relationship link blocked inside document.")
+                if _ACTIVE_SCRIPT_RE.search(xml_data.decode("utf-8", errors="ignore")):
+                    raise ValueError("Security block: active script/DDE instruction blocked inside document.")
+
+
+def validate_upload_payload(filename: str, file_bytes: bytes) -> str:
+    """Performs strict pre-parse malware, extension, magic-byte, XXE, and script validation."""
+    if not filename or "\x00" in filename:
+        raise ValueError("Invalid filename.")
+    raw_name = Path(filename.replace("\\", "/")).name
+    suffixes = [s.lower() for s in Path(raw_name).suffixes]
+    ext = suffixes[-1] if suffixes else ""
+    if ext not in ALLOWED_UPLOAD_EXTENSIONS:
+        raise ValueError(f"Unsupported file format '{ext}'. Upload CSV, TSV, TXT, XLSX, XLS, or DOCX.")
+    if any(s in BLOCKED_DOUBLE_EXTENSIONS for s in suffixes[:-1]):
+        raise ValueError("Security block: dangerous multi-extension filename rejected.")
+    if not file_bytes or len(file_bytes) < 5:
+        raise ValueError("Uploaded file is empty.")
+    if len(file_bytes) > MAX_UPLOAD_BYTES:
+        raise ValueError("Uploaded file exceeds the 10 MB maximum upload limit.")
+
+    if file_bytes.startswith(_EXEC_MAGIC_PREFIXES):
+        raise ValueError("Security block: binary executable or script header detected inside upload.")
+
+    if ext in {".csv", ".tsv", ".txt"}:
+        if b"\x00" in file_bytes:
+            raise ValueError("Security block: binary null bytes are not allowed inside text/CSV datasets.")
+        preview_txt = file_bytes.decode("utf-8", errors="ignore")
+        if _ACTIVE_SCRIPT_RE.search(preview_txt):
+            raise ValueError("Security block: executable script or HTML malware payload blocked in uploaded text file.")
+    elif ext in {".docx", ".xlsx"}:
+        _inspect_zip_container(file_bytes, ext)
+    elif ext == ".xls":
+        # Classic OLE .xls should be rejected if containing macro/VBA streams
+        if b"VBA" in file_bytes and b"_VBA_PROJECT" in file_bytes:
+            raise ValueError("Security block: VBA macro stream blocked inside legacy Excel file.")
+
+    return sanitize_filename(raw_name)
 
 
 def get_ws_dir() -> Path:
@@ -38,13 +182,20 @@ def get_registry_path() -> Path:
 
 
 def _clean_dataframe_columns_and_strings(df: pd.DataFrame) -> pd.DataFrame:
-    """Normalizes column names and strips whitespace/quotes from string cells."""
+    """Normalizes column names, enforces dimension caps, and sanitizes cell values against injection."""
+    if len(df) > MAX_ROWS:
+        raise ValueError(f"Dataset exceeds the {MAX_ROWS:,} row limit.")
+    if df.shape[1] > MAX_COLS:
+        raise ValueError(f"Dataset exceeds the {MAX_COLS} column limit.")
+
     df = df.copy()
-    # Clean header names and ensure uniqueness
     seen: Dict[str, int] = {}
     new_cols = []
     for idx, col in enumerate(df.columns):
-        name = str(col).strip().strip('"').strip("'")
+        raw_col = str(col).strip().strip('"').strip("'")
+        if _ACTIVE_SCRIPT_RE.search(raw_col):
+            raise ValueError("Security block: malicious script detected inside dataset header.")
+        name = _HTML_TAG_RE.sub("", re.sub(r"^[=+\-@\t\r]+", "", raw_col)).strip()
         if not name or name.lower().startswith("unnamed:"):
             name = f"Col_{idx + 1}"
         if name in seen:
@@ -52,7 +203,7 @@ def _clean_dataframe_columns_and_strings(df: pd.DataFrame) -> pd.DataFrame:
             name = f"{name}_{seen[name]}"
         else:
             seen[name] = 0
-        new_cols.append(name)
+        new_cols.append(name[:64])
     df.columns = new_cols
 
     # Drop completely empty rows/columns
@@ -61,9 +212,7 @@ def _clean_dataframe_columns_and_strings(df: pd.DataFrame) -> pd.DataFrame:
     # Attempt numeric coercion on non-numeric (object/string) columns that are genuinely numeric
     for col in df.columns:
         if not pd.api.types.is_numeric_dtype(df[col]):
-            df[col] = df[col].apply(
-                lambda x: x.strip().strip('"').strip("'") if isinstance(x, str) else x
-            )
+            df[col] = df[col].apply(_sanitize_cell_value)
             df[col] = df[col].replace({"": np.nan, "nan": np.nan, "None": np.nan, "NA": np.nan, "N/A": np.nan})
             # Check if >= 85% of non-null values convert cleanly to numeric
             non_null = df[col].dropna()
@@ -127,10 +276,12 @@ def parse_uploaded_file(
     sheet_name: Optional[str] = None
 ) -> Tuple[pd.DataFrame, Dict[str, Any]]:
     """
-    Universal parser supporting .csv, .txt, .xlsx, .xls, and .docx tabular datasets.
+    Hardened universal parser supporting .csv, .txt, .xlsx, .xls, and .docx tabular datasets.
+    Validates magic headers, zip-bombs, macros, XXE, external links, and active script payloads before parsing.
     """
-    ext = Path(filename).suffix.lower()
-    extra_meta: Dict[str, Any] = {"file_type": ext.lstrip(".") or "csv", "sheet_names": []}
+    safe_name = validate_upload_payload(filename, file_bytes)
+    ext = Path(safe_name).suffix.lower()
+    extra_meta: Dict[str, Any] = {"file_type": ext.lstrip(".") or "csv", "sheet_names": [], "safe_filename": safe_name}
 
     if ext in [".csv", ".tsv"]:
         text = None

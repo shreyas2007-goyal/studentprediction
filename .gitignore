@@ -14,8 +14,7 @@ node_modules/
 client/node_modules/
 server/node_modules/
 client/dist/
-server/data/store.json
-server/data/oauth_config.json
+server/data/
 Trained_Models/
 models/
 data/uploaded/ws/

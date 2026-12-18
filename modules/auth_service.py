@@ -8,21 +8,53 @@ import hmac
 import json
 import os
 import re
+import secrets
+import smtplib
+import ssl
 import time
 import urllib.parse
 import urllib.request
+from email.message import EmailMessage
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import config
 
-TOKEN_SECRET = (
-    os.environ.get("AUTH_SECRET")
-    or hashlib.sha256(b"analytics_portal_secret_2026").hexdigest()
-)
+_FALLBACK_LOCAL_SECRET = hashlib.sha256(b"analytics_portal_secret_2026").hexdigest()
+
+
+def _get_token_secret() -> str:
+    env_sec = os.environ.get("AUTH_SECRET")
+    if env_sec and env_sec.strip():
+        return env_sec.strip()
+    return _FALLBACK_LOCAL_SECRET
+
 
 USERS_FILE = (config.RUNTIME_DIR / "users.json") if config.IS_SERVERLESS else (config.BASE_DIR / "server" / "data" / "py_users.json")
 OAUTH_CFG_FILE = (config.RUNTIME_DIR / "oauth_config.json") if config.IS_SERVERLESS else (config.BASE_DIR / "server" / "data" / "oauth_config.json")
+
+_EMAIL_RE = re.compile(r"^[^\s@<>()\[\]\\,;:\"]+@[^\s@<>()\[\]\\,;:\"]+\.[A-Za-z]{2,}$")
+_UID_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
+_OTP_RE = re.compile(r"^\d{6}$")
+
+# Ephemeral anti-abuse stores (single-use challenge IDs, retry limits, send rate limiting)
+_USED_OTP_CHALLENGES: Dict[str, float] = {}
+_OTP_VERIFY_ATTEMPTS: Dict[str, int] = {}
+_OTP_SEND_WINDOW: Dict[str, List[float]] = {}
+_MAX_OTP_SENDS_PER_WINDOW = 5
+_OTP_WINDOW_SECONDS = 300
+_OTP_TTL_SECONDS = 300
+_MAX_OTP_VERIFY_ATTEMPTS = 5
+
+
+class MailDeliveryNotConfiguredError(RuntimeError):
+    """Raised when server email OTP delivery credentials (SMTP or Resend) are missing."""
+    pass
+
+
+class RateLimitError(RuntimeError):
+    """Raised when too many OTP requests or verification attempts occur."""
+    pass
 
 
 def _b64url_encode(raw: bytes) -> str:
@@ -53,20 +85,29 @@ def _verify_password(password: str, stored_hash: str) -> bool:
 
 
 def sign_payload(payload: Dict[str, Any]) -> str:
+    secret = _get_token_secret()
     b64 = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
-    sig = _b64url_encode(hmac.new(TOKEN_SECRET.encode("utf-8"), b64.encode("ascii"), hashlib.sha256).digest())
+    sig = _b64url_encode(hmac.new(secret.encode("utf-8"), b64.encode("ascii"), hashlib.sha256).digest())
     return f"{b64}.{sig}"
 
 
 def verify_token(token: Optional[str]) -> Optional[Dict[str, Any]]:
-    if not token or "." not in token:
+    if not token or not isinstance(token, str) or "." not in token:
         return None
     try:
+        secret = _get_token_secret()
         b64, sig = token.split(".", 1)
-        expected_sig = _b64url_encode(hmac.new(TOKEN_SECRET.encode("utf-8"), b64.encode("ascii"), hashlib.sha256).digest())
+        expected_sig = _b64url_encode(hmac.new(secret.encode("utf-8"), b64.encode("ascii"), hashlib.sha256).digest())
         if not hmac.compare_digest(sig, expected_sig):
             return None
         parsed = json.loads(_b64url_decode(b64).decode("utf-8"))
+        if not isinstance(parsed, dict):
+            return None
+        if parsed.get("kind") == "gmail_otp":
+            # Never allow an OTP challenge token to authenticate as a session JWT
+            return None
+        if not parsed.get("user_id"):
+            return None
         if parsed.get("exp") and time.time() * 1000 > float(parsed["exp"]):
             return None
         return parsed
@@ -165,7 +206,10 @@ def build_session_response(user: Dict[str, Any], extra: Optional[Dict[str, Any]]
 
 
 def authenticate_local(identifier: str, password: str) -> Optional[Dict[str, Any]]:
-    clean = identifier.strip()
+    clean = str(identifier or "").strip()
+    pwd = str(password or "")
+    if not clean or not pwd or not pwd.strip():
+        return None
     users = _load_users()
     user = users.get(clean)
     if not user:
@@ -173,14 +217,26 @@ def authenticate_local(identifier: str, password: str) -> Optional[Dict[str, Any
             if u.get("email", "").lower() == clean.lower():
                 user = u
                 break
-    if not user or not _verify_password(password, user.get("passwordHash", "")):
+    if not user or not user.get("passwordHash") or not _verify_password(pwd, user.get("passwordHash", "")):
         return None
     return build_session_response(user)
 
 
 def register_local(user_id: str, email: str, name: str, password: str, department: str = "Analytics") -> Dict[str, Any]:
-    clean_id = user_id.strip()
-    clean_email = email.strip().lower()
+    clean_id = str(user_id or "").strip()
+    clean_email = str(email or "").strip().lower()
+    clean_name = re.sub(r"[<>\r\n]", "", str(name or "").strip())
+    pwd = str(password or "")
+
+    if not _UID_RE.match(clean_id):
+        raise ValueError("User ID must be 3-32 characters (letters, numbers, _, -, .).")
+    if not _EMAIL_RE.match(clean_email):
+        raise ValueError("Please provide a valid email address.")
+    if len(clean_name) < 2:
+        raise ValueError("Full name must be at least 2 characters.")
+    if len(pwd) < 6:
+        raise ValueError("Password must be at least 6 characters.")
+
     users = _load_users()
     if clean_id in users:
         raise ValueError("User ID already exists.")
@@ -190,19 +246,19 @@ def register_local(user_id: str, email: str, name: str, password: str, departmen
     user = {
         "user_id": clean_id,
         "email": clean_email,
-        "name": name.strip(),
+        "name": clean_name,
         "role": "student",
-        "department": department or "Analytics",
+        "department": re.sub(r"[<>\r\n]", "", str(department or "Analytics").strip())[:48] or "Analytics",
         "authProvider": "local",
         "avatar": None,
-        "passwordHash": _hash_password(password),
+        "passwordHash": _hash_password(pwd),
     }
     users[clean_id] = user
     _save_users(users)
     return build_session_response(user)
 
 
-def verify_google_credentials(id_token: Optional[str] = None, access_token: Optional[str] = None) -> Dict[str, Any]:
+def _fetch_verified_google_profile(id_token: Optional[str] = None, access_token: Optional[str] = None) -> Dict[str, Any]:
     expected_cid = get_google_client_id()
     if id_token:
         url = f"https://oauth2.googleapis.com/tokeninfo?id_token={urllib.parse.quote(id_token)}"
@@ -212,7 +268,7 @@ def verify_google_credentials(id_token: Optional[str] = None, access_token: Opti
             raise PermissionError("Google token audience mismatch.")
         if not data.get("email") or str(data.get("email_verified")).lower() != "true":
             raise PermissionError("Google email is not verified.")
-        profile = {
+        return {
             "sub": str(data["sub"]),
             "email": str(data["email"]).lower(),
             "name": data.get("name") or str(data["email"]).split("@")[0],
@@ -227,7 +283,7 @@ def verify_google_credentials(id_token: Optional[str] = None, access_token: Opti
             data = json.loads(resp.read().decode("utf-8"))
         if not data.get("email") or data.get("email_verified") is False:
             raise PermissionError("Google profile email is invalid.")
-        profile = {
+        return {
             "sub": str(data["sub"]),
             "email": str(data["email"]).lower(),
             "name": data.get("name") or str(data["email"]).split("@")[0],
@@ -236,46 +292,255 @@ def verify_google_credentials(id_token: Optional[str] = None, access_token: Opti
     else:
         raise ValueError("Google id_token or access_token is required.")
 
-    users = _load_users()
-    existing = next((u for u in users.values() if u.get("email", "").lower() == profile["email"]), None)
-    if not existing:
-        uid = f"google_{profile['sub'][-8:]}"
-        existing = {
-            "user_id": uid,
-            "email": profile["email"],
-            "name": profile["name"],
-            "role": "student",
-            "department": "Google Account",
-            "authProvider": "google",
-            "avatar": profile.get("picture"),
-            "passwordHash": "",
-        }
-        users[uid] = existing
-        _save_users(users)
-    return build_session_response(existing)
+
+def _mask_email(email: str) -> str:
+    local, _, domain = email.partition("@")
+    if len(local) <= 2:
+        masked_local = local[0] + "***"
+    else:
+        masked_local = local[0] + "***" + local[-1]
+    return f"{masked_local}@{domain}"
 
 
-def authenticate_google_sandbox(email: str, name: str) -> Dict[str, Any]:
-    clean_email = email.strip().lower()
-    clean_name = name.strip() or clean_email.split("@")[0].replace(".", " ").title() or "Google User"
-    slug = re.sub(r"[^a-z0-9]", "", clean_email.split("@")[0])[:12] or "user"
+def _send_otp_email(recipient_email: str, otp_code: str, recipient_name: str) -> None:
+    """
+    Delivers the 6-digit verification OTP directly to the user's Gmail inbox
+    using server-side SMTP credentials or Resend HTTPS API. Fails closed if
+    not configured; never returns or exposes the OTP to the HTTP client.
+    """
+    smtp_user = (os.environ.get("SMTP_USER") or "").strip()
+    smtp_pass = (os.environ.get("SMTP_PASS") or "").strip()
+    smtp_host = (os.environ.get("SMTP_HOST") or "smtp.gmail.com").strip()
+    smtp_port = int(os.environ.get("SMTP_PORT") or 465)
+    resend_key = (os.environ.get("RESEND_API_KEY") or "").strip()
+    sender_from = (os.environ.get("SMTP_FROM") or smtp_user or "noreply@scholarpulse.app").strip()
+
+    safe_name = re.sub(r"[<>\r\n]", "", recipient_name or "User")[:64]
+    subject = "Your ScholarPulse Analytics Google Sign-In OTP"
+    text_body = (
+        f"Hello {safe_name},\n\n"
+        f"Your 6-digit verification code for ScholarPulse Analytics is: {otp_code}\n\n"
+        "This code expires in 5 minutes and can only be used once.\n"
+        "If you did not initiate this Google Sign-In request, you can safely ignore this email."
+    )
+    html_body = (
+        "<div style='font-family:Arial,sans-serif;max-width:460px;margin:auto;padding:24px;"
+        "border:1px solid #e5eaf3;border-radius:14px;background:#ffffff;color:#1d2433;'>"
+        "<h2 style='margin:0 0 8px;color:#5267F2;'>ScholarPulse Analytics</h2>"
+        f"<p style='font-size:14px;'>Hello <strong>{safe_name}</strong>,</p>"
+        "<p style='font-size:14px;'>Use this 6-digit one-time passcode to complete your Google Sign-In:</p>"
+        f"<div style='font-size:28px;font-weight:800;letter-spacing:8px;padding:14px 18px;"
+        "background:#f4f6fa;border-radius:10px;text-align:center;color:#1d2433;margin:16px 0;'>"
+        f"{otp_code}</div>"
+        "<p style='font-size:12px;color:#64748b;'>Expires in 5 minutes. Never share this code with anyone.</p>"
+        "</div>"
+    )
+
+    if smtp_user and smtp_pass:
+        msg = EmailMessage()
+        msg["Subject"] = subject
+        msg["From"] = f"ScholarPulse Analytics <{sender_from}>"
+        msg["To"] = recipient_email
+        msg.set_content(text_body)
+        msg.add_alternative(html_body, subtype="html")
+        ctx = ssl.create_default_context()
+        if smtp_port == 587:
+            with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
+                server.ehlo()
+                server.starttls(context=ctx)
+                server.login(smtp_user, smtp_pass)
+                server.send_message(msg)
+        else:
+            with smtplib.SMTP_SSL(smtp_host, smtp_port, context=ctx, timeout=15) as server:
+                server.login(smtp_user, smtp_pass)
+                server.send_message(msg)
+        return
+
+    if resend_key:
+        req = urllib.request.Request(
+            "https://api.resend.com/emails",
+            data=json.dumps({
+                "from": sender_from,
+                "to": [recipient_email],
+                "subject": subject,
+                "text": text_body,
+                "html": html_body,
+            }).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {resend_key}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            if resp.status >= 400:
+                raise RuntimeError("Resend email API rejected delivery.")
+        return
+
+    raise MailDeliveryNotConfiguredError(
+        "Gmail OTP email delivery is not configured on the server. "
+        "Administrator must set SMTP_USER & SMTP_PASS (Gmail App Password) or RESEND_API_KEY in Vercel environment variables."
+    )
+
+
+def request_google_otp(
+    email: Optional[str] = None,
+    name: Optional[str] = None,
+    id_token: Optional[str] = None,
+    access_token: Optional[str] = None,
+    client_ip: str = "global",
+) -> Dict[str, Any]:
+    """
+    Initiates Google / Gmail Sign-In by generating a single-use 6-digit OTP and
+    emailing it to the user's Gmail inbox. Never returns the OTP in the API payload.
+    """
+    profile_sub: Optional[str] = None
+    profile_pic: Optional[str] = None
+
+    if id_token or access_token:
+        gprof = _fetch_verified_google_profile(id_token=id_token, access_token=access_token)
+        clean_email = gprof["email"]
+        clean_name = re.sub(r"[<>\r\n]", "", gprof["name"])[:64]
+        profile_sub = gprof["sub"]
+        profile_pic = gprof.get("picture")
+    else:
+        clean_email = str(email or "").strip().lower()
+        if not _EMAIL_RE.match(clean_email):
+            raise ValueError("Please provide a valid Gmail address.")
+        if not (clean_email.endswith("@gmail.com") or clean_email.endswith("@googlemail.com")):
+            raise ValueError("Please enter a valid Google Gmail address (@gmail.com) or use Google OAuth.")
+        raw_name = str(name or "").strip() or clean_email.split("@")[0].replace(".", " ").title()
+        clean_name = re.sub(r"[<>\r\n]", "", raw_name)[:64] or "Google User"
+
+    now_s = time.time()
+    rl_key = f"{client_ip}:{clean_email}"
+    recent = [ts for ts in _OTP_SEND_WINDOW.get(rl_key, []) if now_s - ts < _OTP_WINDOW_SECONDS]
+    if len(recent) >= _MAX_OTP_SENDS_PER_WINDOW:
+        raise RateLimitError("Too many OTP requests for this Gmail. Please wait 5 minutes before trying again.")
+    recent.append(now_s)
+    _OTP_SEND_WINDOW[rl_key] = recent
+
+    otp_code = f"{secrets.randbelow(1_000_000):06d}"
+    _send_otp_email(clean_email, otp_code, clean_name)
+
+    cid = secrets.token_hex(12)
+    secret = _get_token_secret()
+    otp_digest = hmac.new(
+        secret.encode("utf-8"),
+        f"{cid}:{clean_email}:{otp_code}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+    challenge_token = sign_payload({
+        "kind": "gmail_otp",
+        "cid": cid,
+        "email": clean_email,
+        "name": clean_name,
+        "picture": profile_pic,
+        "sub": profile_sub,
+        "digest": otp_digest,
+        "exp": int(now_s * 1000) + (_OTP_TTL_SECONDS * 1000),
+    })
+
+    return {
+        "success": True,
+        "otp_required": True,
+        "challenge_token": challenge_token,
+        "masked_email": _mask_email(clean_email),
+        "expires_in": _OTP_TTL_SECONDS,
+        "message": f"Verification code sent to {_mask_email(clean_email)}. Check your Gmail inbox.",
+    }
+
+
+def verify_google_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
+    """
+    Verifies the 6-digit Gmail OTP against the HMAC challenge token and issues
+    a portal session JWT strictly after verification succeeds.
+    """
+    clean_otp = re.sub(r"\s+", "", str(otp_code or ""))
+    if not _OTP_RE.match(clean_otp):
+        raise ValueError("Please enter the 6-digit numeric OTP from your Gmail.")
+    if not challenge_token or "." not in str(challenge_token):
+        raise PermissionError("Missing or invalid verification challenge. Please request a new OTP.")
+
+    try:
+        secret = _get_token_secret()
+        b64, sig = str(challenge_token).split(".", 1)
+        expected_sig = _b64url_encode(hmac.new(secret.encode("utf-8"), b64.encode("ascii"), hashlib.sha256).digest())
+        if not hmac.compare_digest(sig, expected_sig):
+            raise PermissionError("Invalid or tampered verification challenge.")
+        parsed = json.loads(_b64url_decode(b64).decode("utf-8"))
+    except PermissionError:
+        raise
+    except Exception:
+        raise PermissionError("Malformed verification challenge.")
+
+    if not isinstance(parsed, dict) or parsed.get("kind") != "gmail_otp":
+        raise PermissionError("Invalid OTP challenge token.")
+
+    cid = str(parsed.get("cid") or "")
+    now_ms = time.time() * 1000
+    # Cleanup expired used markers
+    for k, exp_v in list(_USED_OTP_CHALLENGES.items()):
+        if now_ms > exp_v:
+            _USED_OTP_CHALLENGES.pop(k, None)
+
+    if cid in _USED_OTP_CHALLENGES:
+        raise PermissionError("This OTP code has already been used. Please request a new code.")
+    if not parsed.get("exp") or now_ms > float(parsed["exp"]):
+        raise PermissionError("This OTP code has expired. Please request a new code.")
+
+    attempts = _OTP_VERIFY_ATTEMPTS.get(cid, 0)
+    if attempts >= _MAX_OTP_VERIFY_ATTEMPTS:
+        _USED_OTP_CHALLENGES[cid] = float(parsed["exp"])
+        raise RateLimitError("Too many incorrect OTP attempts. Please request a new verification code.")
+
+    email = str(parsed.get("email") or "").lower()
+    expected_digest = hmac.new(
+        secret.encode("utf-8"),
+        f"{cid}:{email}:{clean_otp}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+    if not hmac.compare_digest(expected_digest, str(parsed.get("digest") or "")):
+        _OTP_VERIFY_ATTEMPTS[cid] = attempts + 1
+        remaining = _MAX_OTP_VERIFY_ATTEMPTS - _OTP_VERIFY_ATTEMPTS[cid]
+        raise PermissionError(f"Incorrect verification code. {remaining} attempt(s) remaining.")
+
+    # Mark single-use challenge consumed
+    _USED_OTP_CHALLENGES[cid] = float(parsed["exp"])
+    _OTP_VERIFY_ATTEMPTS.pop(cid, None)
+
+    clean_name = str(parsed.get("name") or email.split("@")[0])
+    profile_pic = parsed.get("picture")
+    profile_sub = parsed.get("sub")
+
     users = _load_users()
-    existing = next((u for u in users.values() if u.get("email", "").lower() == clean_email), None)
+    existing = next((u for u in users.values() if u.get("email", "").lower() == email), None)
     if not existing:
-        uid = f"google_dev_{slug}"
+        slug = re.sub(r"[^a-z0-9]", "", email.split("@")[0])[:12] or "user"
+        uid = f"google_{profile_sub[-8:]}" if profile_sub else f"google_{slug}_{secrets.token_hex(2)}"
         existing = {
             "user_id": uid,
-            "email": clean_email,
+            "email": email,
             "name": clean_name,
             "role": "student",
             "department": "Google Sign-In",
             "authProvider": "google",
-            "avatar": None,
+            "avatar": profile_pic,
             "passwordHash": "",
         }
         users[uid] = existing
         _save_users(users)
-    elif name.strip() and existing.get("name") != clean_name:
-        existing["name"] = clean_name
-        _save_users(users)
-    return build_session_response(existing, extra={"sandbox": True})
+    else:
+        changed = False
+        if clean_name and existing.get("name") != clean_name:
+            existing["name"] = clean_name
+            changed = True
+        if profile_pic and existing.get("avatar") != profile_pic:
+            existing["avatar"] = profile_pic
+            changed = True
+        if changed:
+            _save_users(users)
+
+    return build_session_response(existing, extra={"otp_verified": True})

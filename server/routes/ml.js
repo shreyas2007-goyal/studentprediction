@@ -6,22 +6,26 @@ const { PYTHON_URL } = require('../utils/pythonMlClient');
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 25 * 1024 * 1024 } // 25 MB limit
+  limits: { fileSize: 10 * 1024 * 1024 } // 10 MB limit matching Python backend
 });
+
+function buildForwardHeaders(req, includeJson = true) {
+  const forwardHeaders = includeJson ? { 'Content-Type': 'application/json' } : {};
+  if (req.headers.authorization) forwardHeaders.Authorization = req.headers.authorization;
+  if (req.headers['x-workspace-id']) forwardHeaders['X-Workspace-Id'] = req.headers['x-workspace-id'];
+  if (req.headers['x-dataset-id']) forwardHeaders['X-Dataset-Id'] = req.headers['x-dataset-id'];
+  if (req.headers['x-dataset-version']) forwardHeaders['X-Dataset-Version'] = req.headers['x-dataset-version'];
+  return forwardHeaders;
+}
 
 // Helper to safely proxy JSON requests to Python ML FastAPI service
 async function forwardToPython(req, res, path, method = 'get', data = null, timeoutMs = 30000) {
   try {
-    const forwardHeaders = { 'Content-Type': 'application/json' };
-    if (req.headers['x-workspace-id']) forwardHeaders['X-Workspace-Id'] = req.headers['x-workspace-id'];
-    if (req.headers['x-dataset-id']) forwardHeaders['X-Dataset-Id'] = req.headers['x-dataset-id'];
-    if (req.headers['x-dataset-version']) forwardHeaders['X-Dataset-Version'] = req.headers['x-dataset-version'];
-
     const config = {
       method,
       url: `${PYTHON_URL}${path}`,
       timeout: timeoutMs,
-      headers: forwardHeaders
+      headers: buildForwardHeaders(req, true)
     };
     if (data !== null) config.data = data;
     const response = await axios(config);
@@ -31,8 +35,7 @@ async function forwardToPython(req, res, path, method = 'get', data = null, time
     return res.status(err.response?.status || 502).json({
       success: false,
       code: err.response?.data?.code || null,
-      error: err.response?.data?.message || err.response?.data?.detail || `ML Service error: ${err.message}`,
-      details: err.response?.data || null
+      error: err.response?.data?.message || err.response?.data?.detail || 'ML service request failed.'
     });
   }
 }
@@ -48,9 +51,10 @@ router.get('/dataset/records', (req, res) => {
 
 router.get('/datasets', async (req, res) => {
   try {
+    const headers = buildForwardHeaders(req, false);
     const [detailsRes, compareRes] = await Promise.all([
-      axios.get(`${PYTHON_URL}/api/dataset/details`, { timeout: 10000 }),
-      axios.get(`${PYTHON_URL}/api/dataset/compare`, { timeout: 10000 })
+      axios.get(`${PYTHON_URL}/api/dataset/details`, { timeout: 10000, headers }),
+      axios.get(`${PYTHON_URL}/api/dataset/compare`, { timeout: 10000, headers })
     ]);
     return res.json({
       success: true,
@@ -60,7 +64,7 @@ router.get('/datasets', async (req, res) => {
       }
     });
   } catch (err) {
-    return res.status(502).json({ success: false, error: err.message });
+    return res.status(err.response?.status || 502).json({ success: false, error: err.response?.data?.message || 'Dataset metadata unavailable.' });
   }
 });
 
@@ -95,6 +99,7 @@ router.post('/dataset/upload', upload.single('file'), async (req, res) => {
     if (req.body.sheet_name) formData.append('sheet_name', req.body.sheet_name);
 
     const uploadHeaders = {};
+    if (req.headers.authorization) uploadHeaders.Authorization = req.headers.authorization;
     if (req.headers['x-workspace-id']) uploadHeaders['X-Workspace-Id'] = req.headers['x-workspace-id'];
 
     const pyResp = await fetch(`${PYTHON_URL}/api/dataset/upload`, {
@@ -163,16 +168,12 @@ router.post('/ensemble/cv', (req, res) => forwardToPython(req, res, '/api/ensemb
 // Report & CSV Downloads
 async function streamDownload(req, res, pythonPath, contentType, filename) {
   try {
-    const forwardHeaders = {};
-    if (req.headers['x-workspace-id']) forwardHeaders['X-Workspace-Id'] = req.headers['x-workspace-id'];
-    if (req.headers['x-dataset-id']) forwardHeaders['X-Dataset-Id'] = req.headers['x-dataset-id'];
-    if (req.headers['x-dataset-version']) forwardHeaders['X-Dataset-Version'] = req.headers['x-dataset-version'];
     const response = await axios({
       method: 'get',
       url: `${PYTHON_URL}${pythonPath}`,
       responseType: 'stream',
       timeout: 20000,
-      headers: forwardHeaders
+      headers: buildForwardHeaders(req, false)
     });
     res.setHeader('Content-Type', contentType);
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);

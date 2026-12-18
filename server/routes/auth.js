@@ -5,9 +5,12 @@ const path = require('path');
 const axios = require('axios');
 const router = express.Router();
 const { User } = require('../models');
+const { PYTHON_URL } = require('../utils/pythonMlClient');
+const { TOKEN_SECRET, verifySignedToken, requireAdmin } = require('../middleware/auth');
 
-const TOKEN_SECRET = process.env.AUTH_SECRET || crypto.createHash('sha256').update('analytics_portal_secret_2026').digest('hex');
 const OAUTH_CONFIG_PATH = path.join(__dirname, '..', 'data', 'oauth_config.json');
+const UID_RE = /^[A-Za-z0-9_.-]{3,32}$/;
+const EMAIL_RE = /^[^\s@<>()[\]\\,;:\"]+@[^\s@<>()[\]\\,;:\"]+\.[A-Za-z]{2,}$/;
 
 function getGoogleClientId() {
   if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_ID.trim()) {
@@ -54,22 +57,6 @@ function signPayload(payloadObj) {
   const b64 = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
   const sig = crypto.createHmac('sha256', TOKEN_SECRET).update(b64).digest('base64url');
   return `${b64}.${sig}`;
-}
-
-function verifySignedToken(token) {
-  if (!token || typeof token !== 'string' || !token.includes('.')) return null;
-  const [b64, sig] = token.split('.');
-  const expected = crypto.createHmac('sha256', TOKEN_SECRET).update(b64).digest('base64url');
-  if (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {
-    return null;
-  }
-  try {
-    const parsed = JSON.parse(Buffer.from(b64, 'base64url').toString('utf-8'));
-    if (parsed.exp && Date.now() > parsed.exp) return null;
-    return parsed;
-  } catch (e) {
-    return null;
-  }
 }
 
 function formatSessionResponse(user, extra = {}) {
@@ -145,8 +132,8 @@ router.get('/google/config', (req, res) => {
   });
 });
 
-// POST /api/auth/google/config -> Saves or clears Google OAuth Web Client ID locally
-router.post('/google/config', (req, res) => {
+// POST /api/auth/google/config -> Admin only: saves or clears Google OAuth Web Client ID locally
+router.post('/google/config', requireAdmin, (req, res) => {
   const raw = req.body?.clientId ? String(req.body.clientId).trim() : '';
   if (raw && !raw.includes('.apps.googleusercontent.com')) {
     return res.status(400).json({
@@ -166,37 +153,50 @@ router.post('/google/config', (req, res) => {
 router.post('/login', async (req, res) => {
   try {
     await ensureDefaultUsers();
-    const { identifier, password } = req.body;
+    const { identifier, password } = req.body || {};
+    const cleanId = String(identifier || '').trim();
+    const cleanPwd = String(password || '');
 
-    if (!identifier || !password) {
+    if (!cleanId || !cleanPwd || !cleanPwd.trim()) {
       return res.status(400).json({ success: false, error: 'User ID / Email and password are required.' });
     }
 
-    const cleanId = String(identifier).trim();
     let user = await User.findOne({ user_id: cleanId });
     if (!user) {
       user = await User.findOne({ email: cleanId.toLowerCase() });
     }
 
-    if (!user || !user.passwordHash || !verifyPassword(String(password), user.passwordHash)) {
+    if (!user || !user.passwordHash || !verifyPassword(cleanPwd, user.passwordHash)) {
       return res.status(401).json({ success: false, error: 'Invalid credentials.' });
     }
 
     res.json(formatSessionResponse(user));
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'Authentication failed.' });
   }
 });
 
 // POST /api/auth/register -> Register a new portal user
 router.post('/register', async (req, res) => {
   try {
-    const { user_id, email, name, password, department } = req.body;
-    if (!user_id || !email || !name || !password) {
-      return res.status(400).json({ success: false, error: 'All registration fields are required.' });
+    const { user_id, email, name, password, department } = req.body || {};
+    const cleanId = String(user_id || '').trim();
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanName = String(name || '').replace(/[<>\r\n]/g, '').trim();
+    const cleanPwd = String(password || '');
+
+    if (!UID_RE.test(cleanId)) {
+      return res.status(400).json({ success: false, error: 'User ID must be 3-32 characters (letters, numbers, _, -, .).' });
     }
-    const cleanId = String(user_id).trim();
-    const cleanEmail = String(email).trim().toLowerCase();
+    if (!EMAIL_RE.test(cleanEmail)) {
+      return res.status(400).json({ success: false, error: 'Please provide a valid email address.' });
+    }
+    if (cleanName.length < 2) {
+      return res.status(400).json({ success: false, error: 'Full name must be at least 2 characters.' });
+    }
+    if (cleanPwd.length < 6) {
+      return res.status(400).json({ success: false, error: 'Password must be at least 6 characters.' });
+    }
 
     const existingId = await User.findOne({ user_id: cleanId });
     if (existingId) {
@@ -210,114 +210,45 @@ router.post('/register', async (req, res) => {
     const created = await User.create({
       user_id: cleanId,
       email: cleanEmail,
-      name: String(name).trim(),
+      name: cleanName,
       role: 'student',
-      department: department || 'Analytics',
+      department: String(department || 'Analytics').replace(/[<>\r\n]/g, '').trim().slice(0, 48) || 'Analytics',
       authProvider: 'local',
-      passwordHash: hashPassword(String(password))
+      passwordHash: hashPassword(cleanPwd)
     });
 
     res.status(201).json(formatSessionResponse(created));
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'Registration failed.' });
   }
 });
 
-// POST /api/auth/google -> Verifies real Google OAuth id_token or access_token
-router.post('/google', async (req, res) => {
+// Proxy Google OAuth + 2-Step Gmail OTP flow through hardened Python auth service
+async function forwardGoogleOtpRoute(req, res, pythonPath) {
   try {
-    const { id_token, access_token } = req.body || {};
-    const expectedClientId = getGoogleClientId();
-
-    let googleProfile = null;
-    if (id_token) {
-      const resp = await axios.get(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(id_token)}`, { timeout: 10000 });
-      const data = resp.data || {};
-      if (expectedClientId && data.aud !== expectedClientId) {
-        return res.status(401).json({ success: false, error: 'Google token audience mismatch.' });
-      }
-      if (!data.email || (data.email_verified !== true && data.email_verified !== 'true')) {
-        return res.status(401).json({ success: false, error: 'Google email is not verified.' });
-      }
-      googleProfile = {
-        sub: String(data.sub),
-        email: String(data.email).toLowerCase(),
-        name: data.name || data.email.split('@')[0],
-        picture: data.picture || null
-      };
-    } else if (access_token) {
-      const resp = await axios.get('https://www.googleapis.com/oauth2/v3/userinfo', {
-        headers: { Authorization: `Bearer ${access_token}` },
-        timeout: 10000
-      });
-      const data = resp.data || {};
-      if (!data.email || data.email_verified === false) {
-        return res.status(401).json({ success: false, error: 'Google profile email is invalid.' });
-      }
-      googleProfile = {
-        sub: String(data.sub),
-        email: String(data.email).toLowerCase(),
-        name: data.name || data.email.split('@')[0],
-        picture: data.picture || null
-      };
-    } else {
-      return res.status(400).json({ success: false, error: 'Google id_token or access_token is required.' });
-    }
-
-    let user = await User.findOne({ email: googleProfile.email });
-    if (!user) {
-      user = await User.create({
-        user_id: `google_${googleProfile.sub.slice(-8)}`,
-        email: googleProfile.email,
-        name: googleProfile.name,
-        role: 'student',
-        department: 'Google Account',
-        authProvider: 'google',
-        googleId: googleProfile.sub,
-        avatar: googleProfile.picture,
-        passwordHash: ''
-      });
-    }
-
-    res.json(formatSessionResponse(user));
+    const pyRes = await axios.post(`${PYTHON_URL}${pythonPath}`, req.body || {}, { timeout: 20000 });
+    return res.status(pyRes.status).json(pyRes.data);
   } catch (err) {
-    const status = err.response?.status === 400 || err.response?.status === 401 ? 401 : 500;
-    res.status(status).json({
+    const status = err.response?.status || 502;
+    const data = err.response?.data || {};
+    return res.status(status).json({
       success: false,
-      error: err.response?.data?.error_description || err.message || 'Google token verification failed.'
+      code: data.code || null,
+      error: data.error || 'Google authentication service error.'
     });
   }
-});
+}
 
-// POST /api/auth/google/sandbox -> Local Dev Google Sign-In when no Google Client ID is configured
-router.post('/google/sandbox', async (req, res) => {
-  try {
-    const rawEmail = String(req.body?.email || 'student.demo@gmail.com').trim().toLowerCase();
-    const rawName = String(req.body?.name || 'Alex Rivera').trim();
-    if (!rawEmail.includes('@')) {
-      return res.status(400).json({ success: false, error: 'Please provide a valid email address.' });
-    }
+router.post('/google', (req, res) => forwardGoogleOtpRoute(req, res, '/api/auth/google/send-otp'));
+router.post('/google/send-otp', (req, res) => forwardGoogleOtpRoute(req, res, '/api/auth/google/send-otp'));
+router.post('/google/verify-otp', (req, res) => forwardGoogleOtpRoute(req, res, '/api/auth/google/verify-otp'));
 
-    let user = await User.findOne({ email: rawEmail });
-    if (!user) {
-      const slug = rawEmail.split('@')[0].replace(/[^a-z0-9]/g, '').slice(0, 12) || 'user';
-      user = await User.create({
-        user_id: `google_dev_${slug}`,
-        email: rawEmail,
-        name: rawName,
-        role: 'student',
-        department: 'Google Sign-In',
-        authProvider: 'google',
-        googleId: `dev_${slug}`,
-        avatar: null,
-        passwordHash: ''
-      });
-    }
-
-    res.json(formatSessionResponse(user, { sandbox: true }));
-  } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
-  }
+// Explicitly disable unverified sandbox passwordless bypass
+router.post('/google/sandbox', (req, res) => {
+  return res.status(410).json({
+    success: false,
+    error: 'Unverified Google sandbox login is disabled. Complete Gmail OTP verification.'
+  });
 });
 
 // GET /api/auth/me -> Verifies stored session token

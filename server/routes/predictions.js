@@ -54,7 +54,15 @@ router.post('/', async (req, res) => {
       isCustomDataset = false
     } = req.body;
 
-    const mlResult = await runStudentInference({ student_id, student_name, mode, inputs, isCustomDataset });
+    const mlResult = await runStudentInference({
+      student_id,
+      student_name,
+      mode,
+      inputs,
+      isCustomDataset,
+      authHeader: req.headers.authorization || null,
+      workspaceId: req.headers['x-workspace-id'] || null
+    });
 
     const predictionDoc = await Prediction.create({
       prediction_id: 'PRED-' + Date.now(),

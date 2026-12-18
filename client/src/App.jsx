@@ -91,6 +91,12 @@ export default function App() {
   };
 
   useEffect(() => {
+    const onExpired = () => setCurrentUser(null);
+    window.addEventListener('sp-auth-expired', onExpired);
+    return () => window.removeEventListener('sp-auth-expired', onExpired);
+  }, []);
+
+  useEffect(() => {
     if (currentUser) {
       loadWorkspaceData();
     }

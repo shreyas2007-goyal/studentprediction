@@ -3,6 +3,7 @@ const express = require('express');
 const cors = require('cors');
 const path = require('path');
 const { connectDB, getStatus } = require('./config/db');
+const { requireAuth } = require('./middleware/auth');
 
 const statsRoutes = require('./routes/stats');
 const studentRoutes = require('./routes/students');
@@ -13,8 +14,28 @@ const authRoutes = require('./routes/auth');
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// Middleware
-app.use(cors({ origin: '*' }));
+const ALLOWED_ORIGINS = new Set([
+  'http://localhost:3001',
+  'http://127.0.0.1:3001',
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+  'http://localhost:5000'
+]);
+
+// Security Headers & Restricted CORS
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
+app.use(cors({
+  origin: (origin, cb) => {
+    if (!origin || ALLOWED_ORIGINS.has(origin)) return cb(null, true);
+    return cb(null, false);
+  }
+}));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
 
@@ -28,12 +49,12 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-// API Routes
+// API Routes (Auth endpoints public as needed; data/ML routes strictly require valid Bearer JWT)
 app.use('/api/auth', authRoutes);
-app.use('/api/stats', statsRoutes);
-app.use('/api/students', studentRoutes);
-app.use('/api/predictions', predictionRoutes);
-app.use('/api/ml', mlRoutes);
+app.use('/api/stats', requireAuth, statsRoutes);
+app.use('/api/students', requireAuth, studentRoutes);
+app.use('/api/predictions', requireAuth, predictionRoutes);
+app.use('/api/ml', requireAuth, mlRoutes);
 
 // Serve frontend build if exists
 const clientDist = path.join(__dirname, '..', 'client', 'dist');
@@ -47,11 +68,10 @@ if (fs.existsSync(clientDist)) {
 
 // Global Error Handler
 app.use((err, req, res, next) => {
-  console.error('Unhandled Server Error:', err.stack);
+  console.error('Unhandled Server Error:', err.message);
   res.status(500).json({
     success: false,
-    error: 'Internal Server Error',
-    message: err.message
+    error: 'Internal Server Error'
   });
 });
 

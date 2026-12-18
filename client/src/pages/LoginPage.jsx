@@ -20,7 +20,8 @@ import {
   getGoogleAuthConfig,
   saveGoogleAuthConfig,
   loginWithGoogleToken,
-  loginWithGoogleSandbox
+  requestGoogleOtp,
+  verifyGoogleOtp
 } from '../services/api';
 
 function GoogleLogo({ className = 'w-4 h-4' }) {
@@ -91,13 +92,18 @@ export default function LoginPage({ onLoginSuccess }) {
   const [regEmail, setRegEmail] = useState('');
   const [regDept, setRegDept] = useState('Analytics');
 
-  // Google Auth & Saved Gmail state
+  // Google Auth & Saved Gmail + OTP state
   const [googleCfg, setGoogleCfg] = useState({ configured: false, clientId: null });
   const [savedGmails, setSavedGmails] = useState(() => loadSavedGmails());
   const [showGoogleModal, setShowGoogleModal] = useState(false);
   const [googleModalTab, setGoogleModalTab] = useState('sandbox'); // 'sandbox' | 'setup'
   const [sandboxName, setSandboxName] = useState('');
   const [sandboxEmail, setSandboxEmail] = useState('');
+  const [otpChallengeToken, setOtpChallengeToken] = useState('');
+  const [otpMaskedEmail, setOtpMaskedEmail] = useState('');
+  const [otpInput, setOtpInput] = useState('');
+  const [otpNotice, setOtpNotice] = useState('');
+  const [otpModalError, setOtpModalError] = useState('');
   const [clientIdInput, setClientIdInput] = useState('');
   const [googleStatusMsg, setGoogleStatusMsg] = useState('');
 
@@ -190,8 +196,17 @@ export default function LoginPage({ onLoginSuccess }) {
     }
   };
 
+  const resetOtpFlow = () => {
+    setOtpChallengeToken('');
+    setOtpMaskedEmail('');
+    setOtpInput('');
+    setOtpNotice('');
+    setOtpModalError('');
+  };
+
   const triggerLiveGoogleOAuth = async (loginHint = null) => {
     setErrorMsg('');
+    setOtpModalError('');
     setGoogleBusy(true);
     try {
       const g = await loadGoogleGsiScript();
@@ -208,10 +223,19 @@ export default function LoginPage({ onLoginSuccess }) {
             return;
           }
           try {
-            const authRes = await loginWithGoogleToken({ access_token: tokenResp.access_token });
-            persistSession(authRes);
+            const otpRes = await loginWithGoogleToken({ access_token: tokenResp.access_token });
+            if (otpRes?.otp_required && otpRes?.challenge_token) {
+              setOtpChallengeToken(otpRes.challenge_token);
+              setOtpMaskedEmail(otpRes.masked_email || 'your Gmail');
+              setOtpInput('');
+              setOtpNotice(otpRes.message || 'Verification code sent to your Gmail inbox.');
+              setGoogleModalTab('sandbox');
+              setShowGoogleModal(true);
+            } else if (otpRes?.token) {
+              persistSession(otpRes);
+            }
           } catch (err) {
-            setErrorMsg(err.response?.data?.error || err.message || 'Google authentication failed.');
+            setErrorMsg(err.response?.data?.error || err.message || 'Google verification failed.');
           } finally {
             setGoogleBusy(false);
           }
@@ -229,6 +253,7 @@ export default function LoginPage({ onLoginSuccess }) {
 
   const handleGoogleSignInClick = async () => {
     setErrorMsg('');
+    resetOtpFlow();
     if (!googleCfg.configured || !googleCfg.clientId) {
       setGoogleModalTab('sandbox');
       setShowGoogleModal(true);
@@ -237,40 +262,65 @@ export default function LoginPage({ onLoginSuccess }) {
     await triggerLiveGoogleOAuth();
   };
 
+  const startGmailOtpChallenge = async (emailVal, nameVal) => {
+    setErrorMsg('');
+    setOtpModalError('');
+    setOtpNotice('');
+    setGoogleBusy(true);
+    try {
+      const res = await requestGoogleOtp({
+        email: emailVal,
+        name: nameVal
+      });
+      if (res?.challenge_token) {
+        setSandboxEmail(emailVal);
+        setSandboxName(nameVal || '');
+        setOtpChallengeToken(res.challenge_token);
+        setOtpMaskedEmail(res.masked_email || emailVal);
+        setOtpInput('');
+        setOtpNotice(res.message || 'Verification code sent to your Gmail inbox.');
+        setGoogleModalTab('sandbox');
+        setShowGoogleModal(true);
+      }
+    } catch (err) {
+      const msg = err.response?.data?.error || err.message || 'Could not send Gmail OTP.';
+      setOtpModalError(msg);
+      setGoogleModalTab('sandbox');
+      setShowGoogleModal(true);
+    } finally {
+      setGoogleBusy(false);
+    }
+  };
+
   const handleQuickSavedGmailLogin = async (acct) => {
     setErrorMsg('');
     if (googleCfg.configured && googleCfg.clientId) {
       await triggerLiveGoogleOAuth(acct.email);
       return;
     }
-    setGoogleBusy(true);
-    try {
-      const res = await loginWithGoogleSandbox({
-        email: acct.email,
-        name: acct.name
-      });
-      setShowGoogleModal(false);
-      persistSession(res);
-    } catch (err) {
-      setErrorMsg(err.response?.data?.error || err.message || 'Gmail sign-in failed.');
-    } finally {
-      setGoogleBusy(false);
-    }
+    await startGmailOtpChallenge(acct.email, acct.name);
   };
 
   const handleSandboxGoogleSubmit = async (e) => {
     e.preventDefault();
+    await startGmailOtpChallenge(sandboxEmail, sandboxName);
+  };
+
+  const handleVerifyGmailOtp = async (e) => {
+    e.preventDefault();
+    setOtpModalError('');
     setErrorMsg('');
     setGoogleBusy(true);
     try {
-      const res = await loginWithGoogleSandbox({
-        email: sandboxEmail,
-        name: sandboxName
+      const res = await verifyGoogleOtp({
+        challenge_token: otpChallengeToken,
+        otp: otpInput.trim()
       });
+      resetOtpFlow();
       setShowGoogleModal(false);
       persistSession(res);
     } catch (err) {
-      setErrorMsg(err.response?.data?.error || err.message || 'Google sign-in failed.');
+      setOtpModalError(err.response?.data?.error || err.message || 'Invalid verification code.');
     } finally {
       setGoogleBusy(false);
     }
@@ -615,70 +665,135 @@ export default function LoginPage({ onLoginSuccess }) {
 
             {googleModalTab === 'sandbox' ? (
               <div className="space-y-3 text-xs">
-                {savedGmails.length > 0 && (
-                  <div className="space-y-1.5">
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-blue-200/80">
-                      Signed-in Gmail Accounts
-                    </p>
-                    {savedGmails.map((acct) => (
-                      <button
-                        key={acct.email}
-                        type="button"
-                        onClick={() => handleQuickSavedGmailLogin(acct)}
-                        disabled={googleBusy}
-                        className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/15 text-left transition-colors"
-                      >
-                        <span className="truncate">
-                          <strong className="text-white">{acct.name}</strong>{' '}
-                          <span className="text-slate-300">({acct.email})</span>
-                        </span>
-                        <GoogleLogo className="w-3.5 h-3.5 flex-shrink-0" />
-                      </button>
-                    ))}
+                {otpModalError && (
+                  <div className="px-3 py-2 rounded-xl bg-rose-500/20 border border-rose-400/40 text-rose-100 text-[11px] flex items-center gap-2">
+                    <AlertCircle className="w-3.5 h-3.5 text-rose-300 flex-shrink-0" />
+                    <span>{otpModalError}</span>
                   </div>
                 )}
 
-                <form onSubmit={handleSandboxGoogleSubmit} className="space-y-3">
-                  <div className="rounded-xl bg-[#0c1425]/70 border border-white/15 px-3.5 py-2">
-                    <label className="block text-[10px] font-semibold text-slate-300/80">Display Name</label>
-                    <input
-                      type="text"
-                      required
-                      value={sandboxName}
-                      onChange={(e) => setSandboxName(e.target.value)}
-                      placeholder="Enter your name"
-                      className="w-full bg-transparent text-sm text-white placeholder-slate-400/50 focus:outline-none py-0.5"
-                    />
-                  </div>
-                  <div className="rounded-xl bg-[#0c1425]/70 border border-white/15 px-3.5 py-2">
-                    <label className="block text-[10px] font-semibold text-slate-300/80">Google Gmail Address</label>
-                    <div className="flex items-center gap-2">
-                      <Mail className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
+                {otpChallengeToken ? (
+                  <form onSubmit={handleVerifyGmailOtp} autoComplete="off" className="space-y-3">
+                    <div className="px-3 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-400/30 text-emerald-100 text-[11px] leading-relaxed">
+                      {otpNotice || `A 6-digit verification code was sent to ${otpMaskedEmail}. Check your Gmail inbox and enter it below.`}
+                    </div>
+
+                    <div className="rounded-xl bg-[#0c1425]/70 border border-white/15 px-3.5 py-2.5">
+                      <label className="block text-[10px] font-semibold text-slate-300/80 mb-1">
+                        6-Digit Gmail Verification OTP ({otpMaskedEmail})
+                      </label>
                       <input
-                        type="email"
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]{6}"
+                        maxLength={6}
                         required
-                        value={sandboxEmail}
-                        onChange={(e) => setSandboxEmail(e.target.value)}
-                        placeholder="yourname@gmail.com"
-                        className="w-full bg-transparent text-sm text-white placeholder-slate-400/50 focus:outline-none py-0.5"
+                        autoComplete="one-time-code"
+                        value={otpInput}
+                        onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="Enter 6-digit OTP from Gmail"
+                        className="w-full bg-transparent text-base font-bold tracking-[0.35em] text-white placeholder-slate-400/40 placeholder:tracking-normal placeholder:text-xs placeholder:font-normal focus:outline-none py-0.5 text-center"
                       />
                     </div>
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={googleBusy}
-                    className="w-full py-2.5 rounded-xl bg-white text-[#1D2433] font-bold hover:bg-slate-100 flex items-center justify-center gap-2"
-                  >
-                    <GoogleLogo className="w-4 h-4" />
-                    <span>{googleBusy ? 'Signing in...' : 'Continue with Gmail'}</span>
-                  </button>
-                </form>
+
+                    <button
+                      type="submit"
+                      disabled={googleBusy || otpInput.length !== 6}
+                      className="w-full py-2.5 rounded-xl bg-[#5267F2] hover:bg-[#4356E0] text-white font-bold disabled:opacity-60 flex items-center justify-center gap-2"
+                    >
+                      <GoogleLogo className="w-4 h-4" />
+                      <span>{googleBusy ? 'Verifying OTP...' : 'Verify OTP & Sign In'}</span>
+                    </button>
+
+                    <div className="flex items-center justify-between text-[11px] text-slate-300/85 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => resetOtpFlow()}
+                        className="hover:text-white hover:underline"
+                      >
+                        Use another Gmail
+                      </button>
+                      <button
+                        type="button"
+                        disabled={googleBusy}
+                        onClick={() => startGmailOtpChallenge(sandboxEmail, sandboxName)}
+                        className="text-blue-200 hover:text-white font-semibold hover:underline disabled:opacity-50"
+                      >
+                        Resend OTP
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <>
+                    {savedGmails.length > 0 && (
+                      <div className="space-y-1.5">
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-blue-200/80">
+                          Signed-in Gmail Accounts (OTP Verified)
+                        </p>
+                        {savedGmails.map((acct) => (
+                          <button
+                            key={acct.email}
+                            type="button"
+                            onClick={() => handleQuickSavedGmailLogin(acct)}
+                            disabled={googleBusy}
+                            className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/15 text-left transition-colors"
+                          >
+                            <span className="truncate">
+                              <strong className="text-white">{acct.name}</strong>{' '}
+                              <span className="text-slate-300">({acct.email})</span>
+                            </span>
+                            <GoogleLogo className="w-3.5 h-3.5 flex-shrink-0" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <form onSubmit={handleSandboxGoogleSubmit} className="space-y-3">
+                      <p className="text-[11px] text-slate-300/90 leading-relaxed">
+                        Enter your Gmail address to receive a one-time 6-digit verification code in your inbox:
+                      </p>
+                      <div className="rounded-xl bg-[#0c1425]/70 border border-white/15 px-3.5 py-2">
+                        <label className="block text-[10px] font-semibold text-slate-300/80">Display Name</label>
+                        <input
+                          type="text"
+                          required
+                          value={sandboxName}
+                          onChange={(e) => setSandboxName(e.target.value)}
+                          placeholder="Enter your name"
+                          className="w-full bg-transparent text-sm text-white placeholder-slate-400/50 focus:outline-none py-0.5"
+                        />
+                      </div>
+                      <div className="rounded-xl bg-[#0c1425]/70 border border-white/15 px-3.5 py-2">
+                        <label className="block text-[10px] font-semibold text-slate-300/80">Google Gmail Address</label>
+                        <div className="flex items-center gap-2">
+                          <Mail className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
+                          <input
+                            type="email"
+                            required
+                            value={sandboxEmail}
+                            onChange={(e) => setSandboxEmail(e.target.value)}
+                            placeholder="yourname@gmail.com"
+                            className="w-full bg-transparent text-sm text-white placeholder-slate-400/50 focus:outline-none py-0.5"
+                          />
+                        </div>
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={googleBusy}
+                        className="w-full py-2.5 rounded-xl bg-white text-[#1D2433] font-bold hover:bg-slate-100 flex items-center justify-center gap-2"
+                      >
+                        <GoogleLogo className="w-4 h-4" />
+                        <span>{googleBusy ? 'Sending Gmail OTP...' : 'Send Verification OTP'}</span>
+                      </button>
+                    </form>
+                  </>
+                )}
               </div>
             ) : (
               <form onSubmit={handleSaveClientId} className="space-y-3 text-xs">
                 <p className="text-[11px] text-slate-300 leading-relaxed">
-                  Paste your Google Cloud Web OAuth Client ID (with Authorized JavaScript origin{' '}
-                  <code className="text-blue-200">{typeof window !== 'undefined' ? window.location.origin : 'https://studentprediction-chi.vercel.app'}</code>) for native Google One-Tap OAuth:
+                  Admin-only setting: Paste your Google Cloud Web OAuth Client ID (with Authorized JavaScript origin{' '}
+                  <code className="text-blue-200">{typeof window !== 'undefined' ? window.location.origin : 'https://studentprediction-chi.vercel.app'}</code>) — sign in as <strong>admin</strong> first to update globally:
                 </p>
                 <div className="rounded-xl bg-[#0c1425]/70 border border-white/15 px-3.5 py-2">
                   <label className="block text-[10px] font-semibold text-slate-300/80">Google OAuth Client ID</label>

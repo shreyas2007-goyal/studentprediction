@@ -56,15 +56,18 @@ function sanitizeStudentFeatures(src = {}) {
  * Executes inference against Python Scikit-Learn FastAPI (/api/prediction/infer).
  * Supports both built-in cohort schema and arbitrary custom uploaded dataset schemas.
  */
-async function runStudentInference({ student_id, student_name, mode = 'early_warning', inputs = {}, isCustomDataset = false }) {
+async function runStudentInference({ student_id, student_name, mode = 'early_warning', inputs = {}, isCustomDataset = false, authHeader = null, workspaceId = null }) {
   const payloadFeatures = isCustomDataset ? inputs : sanitizeStudentFeatures(inputs);
 
   try {
+    const hdrs = {};
+    if (authHeader) hdrs.Authorization = authHeader;
+    if (workspaceId) hdrs['X-Workspace-Id'] = workspaceId;
     const pyRes = await axios.post(`${PYTHON_URL}/api/prediction/infer`, {
       student_id,
       mode,
       features: payloadFeatures
-    }, { timeout: 12000 });
+    }, { timeout: 12000, headers: hdrs });
 
     const data = pyRes.data;
     const xai = Array.isArray(data.contributions)
