@@ -70,7 +70,6 @@ export function trackTelemetryEvent({
   datasetName = ''
 } = {}) {
   try {
-    const token = localStorage.getItem('campus_token');
     const payload = {
       event_type: eventType,
       page_or_tab: pageOrTab,
@@ -85,12 +84,10 @@ export function trackTelemetryEvent({
       'Content-Type': 'application/json',
       ...getTelemetryHeaders()
     };
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
 
     fetch('/api/telemetry/track', {
       method: 'POST',
+      credentials: 'same-origin',
       headers,
       body: JSON.stringify(payload),
       keepalive: true

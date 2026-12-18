@@ -33,16 +33,17 @@ ml_client = TestClient(ml_app)
 
 def _register_and_login() -> str:
     ts = int(time.time() * 1000)
-    res = client.post(
-        "/api/auth/register",
-        json={
-            "user_id": f"sec_audit_{ts}",
-            "email": f"sec.audit.{ts}@university.edu",
-            "name": "Security Auditor",
-            "password": "StrongAuditPass#2026",
-            "department": "Analytics",
-        },
-    )
+    with patch.dict(os.environ, {"ENABLE_PASSWORD_AUTH": "1"}, clear=False):
+        res = client.post(
+            "/api/auth/register",
+            json={
+                "user_id": f"sec_audit_{ts}",
+                "email": f"sec.audit.{ts}@university.edu",
+                "name": "Security Auditor",
+                "password": "StrongAuditPass#2026",
+                "department": "Analytics",
+            },
+        )
     assert res.status_code in (200, 201), res.text
     return res.json()["token"]
 
@@ -88,7 +89,7 @@ def test_demo_account_completely_disabled():
         ("admin", "admin123"),
     ]:
         r = client.post("/api/auth/login", json={"identifier": ident, "password": pwd})
-        assert r.status_code == 401, f"Disabled default account {ident} still accepted!"
+        assert r.status_code in (401, 410), f"Disabled default account {ident} still accepted!"
 
 
 def test_student_cannot_overwrite_global_oauth_config():
@@ -110,7 +111,7 @@ def test_empty_invalid_credentials_and_sandbox_bypass_blocked():
         {"identifier": "admin", "password": "wrongpassword"},
     ]:
         r = client.post("/api/auth/login", json=bad_payload)
-        assert r.status_code in (400, 401), f"Bad login succeeded: {bad_payload} -> {r.status_code}"
+        assert r.status_code in (400, 401, 410), f"Bad login succeeded: {bad_payload} -> {r.status_code}"
 
     # Passwordless Google sandbox endpoint must stay permanently disabled
     r_sbx = client.post("/api/auth/google/sandbox", json={"email": "victim@gmail.com", "name": "Victim"})
@@ -370,6 +371,8 @@ def test_authenticated_upload_endpoint_blocks_malware_http_400():
 # 4. VISITOR TELEMETRY, OWNER-ADMIN PRIVACY & CRON DIGEST AUDIT
 # =====================================================================
 def test_telemetry_admin_isolation_cron_auth_and_digest():
+    # Clear any session cookie retained on the shared TestClient from earlier tests
+    client.cookies.clear()
     # Unauthenticated access to telemetry summary/export/digest strictly blocked (401)
     assert client.get("/api/telemetry/summary").status_code == 401
     assert client.get("/api/telemetry/export").status_code == 401
@@ -385,15 +388,16 @@ def test_telemetry_admin_isolation_cron_auth_and_digest():
     assert client.post("/api/telemetry/send-digest", headers={"Authorization": f"Bearer {student_tok}"}, json={}).status_code == 403
 
     # Non-verified password registration using admin email must be rejected
-    r_hijack = client.post(
-        "/api/auth/register",
-        json={
-            "user_id": f"hijack_{int(time.time() * 1000)}",
-            "email": "shreyasgoyal2007work@gmail.com",
-            "name": "Spoofer",
-            "password": "Password#1234",
-        },
-    )
+    with patch.dict(os.environ, {"ENABLE_PASSWORD_AUTH": "1"}, clear=False):
+        r_hijack = client.post(
+            "/api/auth/register",
+            json={
+                "user_id": f"hijack_{int(time.time() * 1000)}",
+                "email": "shreyasgoyal2007work@gmail.com",
+                "name": "Spoofer",
+                "password": "Password#1234",
+            },
+        )
     assert r_hijack.status_code in (400, 403, 409)
 
     # Record a public visit with simulated Vercel Geo + UA headers

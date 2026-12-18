@@ -95,6 +95,63 @@ async def _call_ml_app(
     return status_code, resp_headers, b"".join(chunks)
 
 
+_SESSION_COOKIE_NAME = "sp_session"
+
+
+def _extract_token(request: Request) -> Optional[str]:
+    auth_h = request.headers.get("authorization") or ""
+    if auth_h.lower().startswith("bearer "):
+        tok = auth_h[7:].strip()
+        if tok:
+            return tok
+    cookie_tok = (request.cookies.get(_SESSION_COOKIE_NAME) or "").strip()
+    return cookie_tok or None
+
+
+def _apply_security_headers(response: Response, path: str) -> Response:
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin-allow-popups"
+    if path.startswith("/api/"):
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'none'; frame-ancestors 'none'",
+        )
+    if path.startswith("/api/auth/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def _attach_session_cookie(response: Response, token: Optional[str]) -> Response:
+    if token:
+        response.set_cookie(
+            key=_SESSION_COOKIE_NAME,
+            value=token,
+            max_age=86400,
+            httponly=True,
+            secure=bool(config.IS_SERVERLESS),
+            samesite="lax",
+            path="/",
+        )
+    return response
+
+
+def _clear_session_cookie(response: Response) -> Response:
+    response.delete_cookie(key=_SESSION_COOKIE_NAME, path="/", samesite="lax")
+    return response
+
+
+def _headers_with_auth(request: Request) -> Dict[str, str]:
+    hdrs = dict(request.headers)
+    if not any(k.lower() == "authorization" for k in hdrs):
+        tok = _extract_token(request)
+        if tok:
+            hdrs["authorization"] = f"Bearer {tok}"
+    return hdrs
+
+
 @app.middleware("http")
 async def security_and_auth_middleware(request: Request, call_next):
     path = request.url.path
@@ -103,6 +160,7 @@ async def security_and_auth_middleware(request: Request, call_next):
         "/api/auth/providers",
         "/api/auth/login",
         "/api/auth/register",
+        "/api/auth/logout",
         "/api/auth/google",
         "/api/auth/google/send-otp",
         "/api/auth/google/verify-otp",
@@ -125,24 +183,20 @@ async def security_and_auth_middleware(request: Request, call_next):
         is_public = False
 
     if not is_public:
-        auth_h = request.headers.get("authorization") or ""
-        token = auth_h[7:].strip() if auth_h.lower().startswith("bearer ") else None
+        token = _extract_token(request)
         decoded = auth_service.verify_token(token)
         if not decoded:
-            return JSONResponse(
-                status_code=401,
-                content={"success": False, "error": "Authentication required. Please sign in."},
+            return _apply_security_headers(
+                JSONResponse(
+                    status_code=401,
+                    content={"success": False, "error": "Authentication required. Please sign in."},
+                ),
+                path,
             )
         request.state.user = decoded
 
     response = await call_next(request)
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "DENY"
-    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
-    if path.startswith("/api/auth/"):
-        response.headers["Cache-Control"] = "no-store"
-    return response
+    return _apply_security_headers(response, path)
 
 
 # =====================================================================
@@ -160,7 +214,7 @@ async def health():
 
 @app.get("/api/stats")
 async def stats(request: Request):
-    st_code, _, raw = await _call_ml_app("GET", "/api/state", dict(request.headers), request.url.query.encode("latin-1"))
+    st_code, _, raw = await _call_ml_app("GET", "/api/state", _headers_with_auth(request), request.url.query.encode("latin-1"))
     if st_code >= 400:
         try:
             err_body = json.loads(raw.decode("utf-8"))
@@ -170,6 +224,7 @@ async def stats(request: Request):
 
     py_state = json.loads(raw.decode("utf-8"))
     from modules.database_manager import count_predictions
+    user = getattr(request.state, "user", None) or {}
     db_mode = "Neon Serverless PostgreSQL" if neon_db.is_enabled() else "Stateless Workspace Engine"
     return {
         "success": True,
@@ -180,7 +235,7 @@ async def stats(request: Request):
             "highRiskCount": py_state.get("fail_count", 0),
             "modRiskCount": 0,
             "lowRiskCount": py_state.get("pass_count", 0),
-            "totalPredictions": int(count_predictions()),
+            "totalPredictions": int(count_predictions(owner_user_id=user.get("user_id", ""), is_admin=_is_admin_user(user))),
             "activeCohort": py_state.get("active_dataset_name", "Mathematics"),
             "pythonState": py_state,
             "dbStatus": {"isConnected": True, "mode": db_mode},
@@ -205,8 +260,7 @@ async def auth_providers_status():
 
 @app.post("/api/auth/google/config")
 async def google_cfg_post(request: Request):
-    auth_h = request.headers.get("authorization") or ""
-    token = auth_h[7:].strip() if auth_h.lower().startswith("bearer ") else None
+    token = _extract_token(request)
     decoded = auth_service.verify_token(token)
     if not decoded:
         return JSONResponse(status_code=401, content={"success": False, "error": "Admin authentication required."})
@@ -218,6 +272,14 @@ async def google_cfg_post(request: Request):
     if raw and ".apps.googleusercontent.com" not in raw:
         return JSONResponse(status_code=400, content={"success": False, "error": "Client ID must end with .apps.googleusercontent.com"})
     saved = auth_service.set_google_client_id(raw)
+    _safe_record_telemetry(
+        headers=dict(request.headers),
+        client_host=request.client.host if request.client else None,
+        event_type="tab_view",
+        page_or_tab="admin_oauth",
+        action_detail="Updated Google OAuth Client ID" if saved else "Cleared Google OAuth Client ID",
+        user=decoded,
+    )
     return {"success": True, "configured": bool(saved), "clientId": saved}
 
 
@@ -250,13 +312,21 @@ def _is_admin_user(user: Optional[Dict[str, Any]]) -> bool:
 
 @app.post("/api/auth/login")
 async def auth_login(request: Request):
+    if not auth_service.is_password_auth_enabled():
+        return JSONResponse(
+            status_code=410,
+            content={"success": False, "error": "Password sign-in is disabled. Sign in with Email or Google OTP."},
+        )
     body = await _read_json_body(request)
     meta = _tracking_meta_from_req(request, body)
     ident = str(body.get("identifier") or "").strip()
     pwd = str(body.get("password") or "")
     if not ident or not pwd or not pwd.strip():
         return JSONResponse(status_code=400, content={"success": False, "error": "User ID / Email and password are required."})
-    res = auth_service.authenticate_local(ident, pwd)
+    try:
+        res = auth_service.authenticate_local(ident, pwd, client_ip=_get_client_ip(request))
+    except auth_service.RateLimitError as e:
+        return JSONResponse(status_code=429, content={"success": False, "error": str(e)})
     if not res:
         _safe_record_telemetry(
             headers=dict(request.headers),
@@ -276,11 +346,16 @@ async def auth_login(request: Request):
         user=res.get("user"),
         **meta,
     )
-    return res
+    return _attach_session_cookie(JSONResponse(content=res), res.get("token"))
 
 
 @app.post("/api/auth/register")
 async def auth_register(request: Request):
+    if not auth_service.is_password_auth_enabled():
+        return JSONResponse(
+            status_code=410,
+            content={"success": False, "error": "Password registration is disabled. Sign in with Email or Google OTP."},
+        )
     body = await _read_json_body(request)
     meta = _tracking_meta_from_req(request, body)
     uid = str(body.get("user_id") or "").strip()
@@ -301,10 +376,28 @@ async def auth_register(request: Request):
             user=res.get("user"),
             **meta,
         )
-        return JSONResponse(status_code=201, content=res)
+        return _attach_session_cookie(JSONResponse(status_code=201, content=res), res.get("token"))
     except ValueError as e:
         status = 409 if "already" in str(e).lower() else 400
         return JSONResponse(status_code=status, content={"success": False, "error": str(e)})
+
+
+@app.post("/api/auth/logout")
+async def auth_logout(request: Request):
+    token = _extract_token(request)
+    decoded = auth_service.verify_token(token) if token else None
+    if token:
+        auth_service.revoke_token(token)
+    if decoded:
+        _safe_record_telemetry(
+            headers=dict(request.headers),
+            client_host=request.client.host if request.client else None,
+            event_type="logout",
+            page_or_tab="logout",
+            action_detail="Signed out and revoked session token",
+            user=decoded,
+        )
+    return _clear_session_cookie(JSONResponse(content={"success": True, "message": "Signed out."}))
 
 
 def _get_client_ip(request: Request) -> str:
@@ -395,7 +488,7 @@ async def auth_google_verify_otp(request: Request):
             user=u,
             **meta,
         )
-        return res
+        return _attach_session_cookie(JSONResponse(content=res), res.get("token"))
     except auth_service.RateLimitError as e:
         _safe_record_telemetry(
             headers=dict(request.headers),
@@ -504,7 +597,7 @@ async def auth_phone_verify_otp(request: Request):
             user=res.get("user"),
             **meta,
         )
-        return res
+        return _attach_session_cookie(JSONResponse(content=res), res.get("token"))
     except auth_service.RateLimitError as e:
         return JSONResponse(status_code=429, content={"success": False, "error": str(e)})
     except PermissionError as e:
@@ -525,8 +618,7 @@ async def auth_google_sandbox_disabled():
 
 @app.get("/api/auth/me")
 async def auth_me(request: Request):
-    auth_h = request.headers.get("authorization") or ""
-    token = auth_h[7:] if auth_h.lower().startswith("bearer ") else None
+    token = _extract_token(request)
     decoded = auth_service.verify_token(token)
     if not decoded:
         return JSONResponse(status_code=401, content={"success": False, "error": "Session expired or invalid."})
@@ -567,7 +659,7 @@ async def auth_profile_put(request: Request):
             user=res.get("user"),
             **_tracking_meta_from_req(request, body),
         )
-        return res
+        return _attach_session_cookie(JSONResponse(content=res), res.get("token"))
     except (ValueError, PermissionError) as e:
         return JSONResponse(status_code=400, content={"success": False, "error": str(e)})
     except Exception:
@@ -580,8 +672,7 @@ async def auth_profile_put(request: Request):
 @app.post("/api/telemetry/track")
 async def telemetry_track(request: Request):
     body = await _read_json_body(request)
-    auth_h = request.headers.get("authorization") or ""
-    token = auth_h[7:].strip() if auth_h.lower().startswith("bearer ") else None
+    token = _extract_token(request)
     decoded_user = auth_service.verify_token(token) if token else None
 
     res = telemetry_service.record_event(
@@ -596,6 +687,7 @@ async def telemetry_track(request: Request):
         user=decoded_user,
         client_meta=body.get("client_meta") if isinstance(body.get("client_meta"), dict) else {},
         enforce_rate_limit=True,
+        trusted_server_event=False,
     )
     return {"success": True, "data": res}
 
@@ -676,18 +768,25 @@ async def telemetry_clear(request: Request, date: Optional[str] = None):
 # =====================================================================
 @app.get("/api/predictions")
 async def list_predictions(
+    request: Request,
     risk_tier: Optional[str] = None,
     search: Optional[str] = None,
     page: int = 1,
     limit: int = 50,
 ):
     from modules.database_manager import get_all_predictions
+    user = getattr(request.state, "user", None) or {}
     risk_map = {
         "High Risk (At-Risk)": "High Risk",
         "Moderate Risk": "Moderate Risk",
         "Low Risk": "Low Risk",
     }
-    df = get_all_predictions(search_query=search or None, risk_filter=risk_map.get(risk_tier, risk_tier))
+    df = get_all_predictions(
+        search_query=search or None,
+        risk_filter=risk_map.get(risk_tier, risk_tier),
+        owner_user_id=user.get("user_id", ""),
+        is_admin=_is_admin_user(user),
+    )
     rows = []
     for _, r in df.iterrows():
         risk_lbl = str(r.get("risk_category", "Low Risk"))
@@ -732,7 +831,7 @@ async def create_prediction(request: Request):
     inputs = body.get("inputs", {})
 
     infer_payload = json.dumps({"student_id": student_id, "mode": mode, "features": inputs}).encode("utf-8")
-    st_code, _, raw = await _call_ml_app("POST", "/api/prediction/infer", dict(request.headers), b"", infer_payload)
+    st_code, _, raw = await _call_ml_app("POST", "/api/prediction/infer", _headers_with_auth(request), b"", infer_payload)
     parsed = json.loads(raw.decode("utf-8"))
     if st_code >= 400:
         return JSONResponse(status_code=st_code, content={"success": False, "code": parsed.get("code"), "error": parsed.get("message") or parsed.get("errors") or "Inference failed"})
@@ -785,15 +884,28 @@ async def create_prediction(request: Request):
 
 
 @app.delete("/api/predictions/{record_id}")
-async def remove_prediction(record_id: str):
+async def remove_prediction(record_id: str, request: Request):
     from modules.database_manager import delete_prediction
+    user = getattr(request.state, "user", None) or {}
     clean_id = str(record_id).replace("PRED-", "")
     try:
-        ok = delete_prediction(int(clean_id))
+        ok = delete_prediction(
+            int(clean_id),
+            owner_user_id=user.get("user_id", ""),
+            is_admin=_is_admin_user(user),
+        )
     except ValueError:
         ok = False
     if not ok:
         return JSONResponse(status_code=404, content={"success": False, "error": "Prediction not found"})
+    _safe_record_telemetry(
+        headers=dict(request.headers),
+        client_host=request.client.host if request.client else None,
+        event_type="tab_view",
+        page_or_tab="history",
+        action_detail=f"Deleted prediction record PRED-{clean_id}",
+        user=user,
+    )
     return {"success": True, "data": {"id": clean_id}}
 
 
@@ -857,7 +969,7 @@ _TRACKED_ML_ACTIONS = {
 
 @app.api_route("/api/ml/{subpath:path}", methods=["GET", "POST", "PUT", "DELETE"])
 async def proxy_ml(subpath: str, request: Request):
-    headers_dict = dict(request.headers)
+    headers_dict = _headers_with_auth(request)
     qs_bytes = request.url.query.encode("latin-1")
     body_bytes = await request.body()
 
@@ -894,8 +1006,11 @@ async def proxy_ml(subpath: str, request: Request):
 
     st_code, resp_hdrs, raw = await _call_ml_app(request.method, target, headers_dict, qs_bytes, body_bytes)
 
-    if st_code < 400 and subpath in _TRACKED_ML_ACTIONS:
-        evt_t, evt_desc = _TRACKED_ML_ACTIONS[subpath]
+    if st_code < 400 and (subpath in _TRACKED_ML_ACTIONS or (request.method == "DELETE" and (subpath.startswith("dataset/") or subpath.startswith("models/saved/")))):
+        if subpath in _TRACKED_ML_ACTIONS:
+            evt_t, evt_desc = _TRACKED_ML_ACTIONS[subpath]
+        else:
+            evt_t, evt_desc = ("tab_view", f"Deleted resource: {subpath[:80]}")
         _safe_record_telemetry(
             headers=headers_dict,
             client_host=request.client.host if request.client else None,

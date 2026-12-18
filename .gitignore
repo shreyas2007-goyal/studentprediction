@@ -6,8 +6,10 @@ penv/
 venv/
 .env
 *.db
-!database/predictions.db
+database/predictions.db
 database/*.db-journal
+database/*.db-wal
+database/*.db-shm
 reports/*.pdf
 reports/*.xlsx
 node_modules/

@@ -180,13 +180,18 @@ export default function LoginPage({ onLoginSuccess }) {
   };
 
   const persistSession = (res) => {
-    if (res?.success && res?.token && res?.user) {
+    if (res?.success && res?.user) {
       if (res.user.authProvider === 'google' || res.user.email?.toLowerCase().endsWith('@gmail.com')) {
         rememberGmailAccount(res.user);
       }
-      localStorage.setItem('campus_token', res.token);
-      localStorage.setItem('campus_user', JSON.stringify(res.user));
-      onLoginSuccess(res.user, res.token);
+      // Session JWT is held strictly in an HttpOnly SameSite=Lax cookie (never stored in localStorage)
+      try {
+        localStorage.removeItem('campus_token');
+        localStorage.setItem('campus_user', JSON.stringify(res.user));
+      } catch {
+        // ignore storage failure
+      }
+      onLoginSuccess(res.user, res.token || null);
     }
   };
 

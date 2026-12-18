@@ -370,12 +370,17 @@ def record_event(
     user: Optional[Dict[str, Any]] = None,
     client_meta: Optional[Dict[str, Any]] = None,
     enforce_rate_limit: bool = False,
+    trusted_server_event: bool = True,
 ) -> Dict[str, Any]:
     ctx = extract_request_context(headers, client_host=client_host, client_meta=client_meta)
     if enforce_rate_limit and not _check_rate_limit(ctx["ip_address"]):
         return {"recorded": False, "reason": "rate_limited"}
 
-    clean_evt = event_type if event_type in _ALLOWED_EVENT_TYPES else "tab_view"
+    if trusted_server_event:
+        clean_evt = event_type if event_type in _ALLOWED_EVENT_TYPES else "tab_view"
+    else:
+        # Unauthenticated / client beacons may only log passive navigation events (prevents audit-log poisoning)
+        clean_evt = event_type if event_type in {"page_visit", "tab_view"} else "tab_view"
     now_ist = _ist_now()
     now_str = now_ist.strftime("%Y-%m-%d %H:%M:%S IST")
     ist_date = now_ist.strftime("%Y-%m-%d")
@@ -393,8 +398,8 @@ def record_event(
     uname = _clean_text(user.get("name"), 80) if user else ""
     uemail = _clean_text(user.get("email"), 120) if user else ""
     uprov = _clean_text(user.get("authProvider"), 32) if user else ""
-    is_login_evt = 1 if (user or clean_evt in {"login_success", "register"}) else 0
-    login_inc = 1 if clean_evt in {"login_success", "register"} else 0
+    is_login_evt = 1 if (user or (trusted_server_event and clean_evt in {"login_success", "register"})) else 0
+    login_inc = 1 if (trusted_server_event and clean_evt in {"login_success", "register"}) else 0
 
     dev_summary = f"{ctx['device_type']} · {ctx['os_name']} · {ctx['browser_name']}"
     if ctx["screen_resolution"]:

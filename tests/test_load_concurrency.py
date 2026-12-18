@@ -60,6 +60,11 @@ def isolated_load_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(auth_service.neon_db, "is_enabled", lambda: False)
     monkeypatch.setattr(database_manager.neon_db, "is_enabled", lambda: False)
     monkeypatch.setattr(telemetry_service.neon_db, "is_enabled", lambda: False)
+    monkeypatch.setenv("ENABLE_PASSWORD_AUTH", "1")
+    auth_service._OTP_SEND_WINDOW.clear()
+    auth_service._OTP_VERIFY_ATTEMPTS.clear()
+    auth_service._USED_OTP_CHALLENGES.clear()
+    auth_service._REVOKED_TOKENS.clear()
 
     yield tmp_path
 
@@ -81,6 +86,7 @@ def test_concurrent_multi_user_otp_login_and_profile_updates(isolated_load_env):
         ws_id = f"ws_load_auth_{idx}"
         hdrs = {
             "X-Workspace-Id": ws_id,
+            "X-Forwarded-For": f"198.51.100.{idx + 1}",
             "x-sp-visitor-id": f"vis_{idx}",
             "x-sp-session-id": f"sess_{idx}",
         }

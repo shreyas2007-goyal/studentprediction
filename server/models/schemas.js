@@ -44,6 +44,7 @@ const studentSchema = new mongoose.Schema({
 
 const predictionSchema = new mongoose.Schema({
   prediction_id: { type: String, required: true, unique: true },
+  owner_user_id: { type: String, default: '', index: true },
   student_id: { type: String, default: 'ANON' },
   student_name: { type: String, default: 'Student' },
   mode: { type: String, enum: ['early_warning', 'academic_stage'], default: 'early_warning' },

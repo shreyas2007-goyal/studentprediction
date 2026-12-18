@@ -23,6 +23,7 @@ import {
   selectRandomDataset,
   uploadDatasetFile,
   checkAuthSession,
+  logoutAccount,
   isPortalAdmin
 } from './services/api';
 
@@ -65,13 +66,13 @@ export default function App() {
 
   useEffect(() => {
     async function restoreSession() {
-      const token = localStorage.getItem('campus_token');
-      if (!token) {
-        setAuthChecked(true);
-        return;
+      try {
+        localStorage.removeItem('campus_token');
+      } catch {
+        // ignore storage cleanup errors
       }
       try {
-        const res = await checkAuthSession(token);
+        const res = await checkAuthSession();
         if (res?.success && res.user) {
           setCurrentUser(res.user);
           try {
@@ -80,12 +81,14 @@ export default function App() {
             // ignore storage errors
           }
         } else {
-          localStorage.removeItem('campus_token');
           localStorage.removeItem('campus_user');
         }
       } catch (e) {
-        localStorage.removeItem('campus_token');
-        localStorage.removeItem('campus_user');
+        try {
+          localStorage.removeItem('campus_user');
+        } catch {
+          // ignore
+        }
       } finally {
         setAuthChecked(true);
       }
@@ -180,14 +183,18 @@ export default function App() {
     setCurrentUser(user);
   };
 
-  const handleLogout = () => {
-    trackTelemetryEvent({
-      eventType: 'logout',
-      pageOrTab: activeTab,
-      actionDetail: 'Signed out of portal'
-    });
-    localStorage.removeItem('campus_token');
-    localStorage.removeItem('campus_user');
+  const handleLogout = async () => {
+    try {
+      await logoutAccount();
+    } catch {
+      // ensure local UI signs out even if network drops
+    }
+    try {
+      localStorage.removeItem('campus_token');
+      localStorage.removeItem('campus_user');
+    } catch {
+      // ignore
+    }
     setCurrentUser(null);
     setActiveTab('dashboard');
     setProfileModalOpen(false);

@@ -5,6 +5,7 @@ Generates comprehensive Academic PDF reports via ReportLab, Multi-sheet Excel wo
 from typing import Dict, Any, List, Optional
 import io
 from datetime import datetime
+from xml.sax.saxutils import escape as xml_escape
 import pandas as pd
 from reportlab.lib.pagesizes import letter
 from reportlab.lib import colors
@@ -99,9 +100,10 @@ def generate_pdf_report(
     elements = []
     
     # Title & Subtitle Header
-    elements.append(Paragraph(config.PROJECT_TITLE, title_style))
+    safe_ds = xml_escape(str(dataset_name or "Dataset"))
+    elements.append(Paragraph(xml_escape(config.PROJECT_TITLE), title_style))
     elements.append(Paragraph(
-        f"<b>Official Academic ML Analytics & Early Warning Report</b> | Dataset: <i>{dataset_name}</i> | "
+        f"<b>Official Academic ML Analytics &amp; Early Warning Report</b> | Dataset: <i>{safe_ds}</i> | "
         f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
         subtitle_style
     ))
@@ -110,7 +112,7 @@ def generate_pdf_report(
     # 1. Dataset Dimensions & Executive KPI Table
     elements.append(Paragraph("1. Executive Dataset Summary", heading_style))
     kpi_data = [
-        ["Selected Dataset", dataset_name, "Total Students", str(metadata.get("total_rows", "N/A"))],
+        ["Selected Dataset", str(dataset_name or "Dataset"), "Total Students", str(metadata.get("total_rows", "N/A"))],
         ["Numerical Features", str(metadata.get("numerical_column_count", "N/A")), "Categorical Features", str(metadata.get("categorical_column_count", "N/A"))],
         ["Missing Values", str(metadata.get("total_missing_cells", 0)), "Duplicate Records", str(metadata.get("duplicate_rows", 0))],
     ]
@@ -132,8 +134,8 @@ def generate_pdf_report(
     if eda_observations:
         elements.append(Paragraph("2. Exploratory Findings & Empirical Observations", heading_style))
         for obs in eda_observations[:5]:
-            # Strip markdown asterisks for reportlab
-            clean_obs = obs.replace("**", "").replace("*", "")
+            # Strip markdown asterisks and escape XML markup for reportlab
+            clean_obs = xml_escape(str(obs).replace("**", "").replace("*", ""))
             elements.append(Paragraph(f"• {clean_obs}", bullet_style))
         elements.append(Spacer(1, 10))
         
@@ -202,10 +204,10 @@ def generate_pdf_report(
     if fairness_disparities:
         elements.append(Paragraph("5. Algorithmic Fairness & Bias Audit", heading_style))
         elements.append(Paragraph(
-            f"• <b>Disparate Impact Ratio:</b> {fairness_disparities.get('disparate_impact_ratio', 'N/A')} "
+            f"• <b>Disparate Impact Ratio:</b> {xml_escape(str(fairness_disparities.get('disparate_impact_ratio', 'N/A')))} "
             f"({'Satisfies 4/5ths Rule' if fairness_disparities.get('meets_four_fifths_rule') else 'Actionable Disparity Detected'})<br/>"
-            f"• <b>Equal Opportunity Difference:</b> {fairness_disparities.get('equal_opportunity_difference', 'N/A')}<br/>"
-            f"• <b>Evaluation Assessment:</b> {fairness_disparities.get('interpretation', '')}",
+            f"• <b>Equal Opportunity Difference:</b> {xml_escape(str(fairness_disparities.get('equal_opportunity_difference', 'N/A')))}<br/>"
+            f"• <b>Evaluation Assessment:</b> {xml_escape(str(fairness_disparities.get('interpretation', '')))}",
             body_style
         ))
         elements.append(Spacer(1, 10))

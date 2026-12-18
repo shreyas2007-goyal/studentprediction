@@ -135,7 +135,7 @@ _REVOKED_TOKENS: Dict[str, float] = {}
 _OTP_VERIFY_ATTEMPTS: Dict[str, int] = {}
 _OTP_SEND_WINDOW: Dict[str, List[float]] = {}
 _MAX_OTP_SENDS_PER_WINDOW = 5
-_MAX_OTP_IP_SENDS_PER_WINDOW = 15
+_MAX_OTP_IP_SENDS_PER_WINDOW = 40
 _MAX_LOGIN_ATTEMPTS_PER_WINDOW = 5
 _OTP_WINDOW_SECONDS = 300
 _OTP_TTL_SECONDS = 300
@@ -971,8 +971,7 @@ def verify_phone_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
     if not parsed.get("exp") or now_ms > float(parsed["exp"]):
         raise PermissionError("This OTP code has expired.")
 
-    with _AUTH_LOCK:
-        attempts = _OTP_VERIFY_ATTEMPTS.get(cid, 0)
+    attempts = _get_otp_attempt_count(cid)
     if attempts >= _MAX_OTP_VERIFY_ATTEMPTS:
         _mark_challenge_used(cid, float(parsed["exp"]))
         raise RateLimitError("Too many incorrect OTP attempts.")
@@ -989,8 +988,7 @@ def verify_phone_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
         with urllib.request.urlopen(req, timeout=12) as resp:
             check_data = json.loads(resp.read().decode("utf-8"))
         if check_data.get("status") != "approved":
-            with _AUTH_LOCK:
-                _OTP_VERIFY_ATTEMPTS[cid] = _OTP_VERIFY_ATTEMPTS.get(cid, 0) + 1
+            _record_failed_otp_attempt(cid)
             raise PermissionError("Incorrect SMS verification code.")
     else:
         expected_digest = hmac.new(
@@ -999,12 +997,12 @@ def verify_phone_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
             hashlib.sha256,
         ).hexdigest()
         if not hmac.compare_digest(expected_digest, str(parsed.get("digest") or "")):
-            with _AUTH_LOCK:
-                _OTP_VERIFY_ATTEMPTS[cid] = _OTP_VERIFY_ATTEMPTS.get(cid, 0) + 1
-                remaining = max(0, _MAX_OTP_VERIFY_ATTEMPTS - _OTP_VERIFY_ATTEMPTS[cid])
+            new_attempts = _record_failed_otp_attempt(cid)
+            remaining = max(0, _MAX_OTP_VERIFY_ATTEMPTS - new_attempts)
             raise PermissionError(f"Incorrect verification code. {remaining} attempt(s) remaining.")
 
-    _mark_challenge_used(cid, float(parsed["exp"]))
+    if not _mark_challenge_used(cid, float(parsed["exp"])):
+        raise PermissionError("This OTP code has already been used.")
 
     clean_name = str(parsed.get("name") or f"User {phone[-4:]}")
     pseudo_email = f"phone_{re.sub(r'[^0-9]', '', phone)}@phone.local"
@@ -1059,8 +1057,7 @@ def verify_google_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
     if not parsed.get("exp") or now_ms > float(parsed["exp"]):
         raise PermissionError("This OTP code has expired. Please request a new code.")
 
-    with _AUTH_LOCK:
-        attempts = _OTP_VERIFY_ATTEMPTS.get(cid, 0)
+    attempts = _get_otp_attempt_count(cid)
     if attempts >= _MAX_OTP_VERIFY_ATTEMPTS:
         _mark_challenge_used(cid, float(parsed["exp"]))
         raise RateLimitError("Too many incorrect OTP attempts. Please request a new verification code.")
@@ -1073,13 +1070,13 @@ def verify_google_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
     ).hexdigest()
 
     if not hmac.compare_digest(expected_digest, str(parsed.get("digest") or "")):
-        with _AUTH_LOCK:
-            _OTP_VERIFY_ATTEMPTS[cid] = _OTP_VERIFY_ATTEMPTS.get(cid, 0) + 1
-            remaining = max(0, _MAX_OTP_VERIFY_ATTEMPTS - _OTP_VERIFY_ATTEMPTS[cid])
+        new_attempts = _record_failed_otp_attempt(cid)
+        remaining = max(0, _MAX_OTP_VERIFY_ATTEMPTS - new_attempts)
         raise PermissionError(f"Incorrect verification code. {remaining} attempt(s) remaining.")
 
-    # Mark single-use challenge consumed
-    _mark_challenge_used(cid, float(parsed["exp"]))
+    # Atomically mark single-use challenge consumed
+    if not _mark_challenge_used(cid, float(parsed["exp"])):
+        raise PermissionError("This OTP code has already been used. Please request a new code.")
 
     clean_name = str(parsed.get("name") or email.split("@")[0])
     profile_pic = parsed.get("picture")

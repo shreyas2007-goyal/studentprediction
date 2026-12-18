@@ -4,9 +4,11 @@ Supports multi-format dataset ingestion (.csv, .txt, .xlsx, .docx), dynamic clea
 and end-to-end scikit-learn regression, classification, fairness, clustering & inference.
 """
 import contextvars
+import hashlib
 import io
 import json
 import base64
+import os
 import random
 import re
 import threading
@@ -269,6 +271,20 @@ def _build_workspace_snapshot() -> Optional[Dict[str, Any]]:
     }
 
 
+def _apply_ml_security_headers(response):
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin-allow-popups"
+    return response
+
+
+def _safe_dl_name(val: str, default: str = "dataset") -> str:
+    clean = re.sub(r"[^A-Za-z0-9_-]", "_", str(val or default).lower()).strip("_")[:64]
+    return clean or default
+
+
 @app.middleware("http")
 async def workspace_isolation_middleware(request: Request, call_next):
     raw_ws = (
@@ -276,35 +292,45 @@ async def workspace_isolation_middleware(request: Request, call_next):
         or request.query_params.get("workspace_id")
         or "default"
     )
-    ws_id = re.sub(r"[^A-Za-z0-9_-]", "", str(raw_ws))[:48] or "default"
+    client_ws = re.sub(r"[^A-Za-z0-9_-]", "", str(raw_ws))[:32] or "default"
+    path = request.url.path
+    public_paths = {
+        "/api/health",
+        "/api/auth/providers",
+        "/api/auth/google/send-otp",
+        "/api/auth/google/verify-otp",
+        "/api/auth/email/send-otp",
+        "/api/auth/email/verify-otp",
+        "/api/auth/phone/send-otp",
+        "/api/auth/phone/verify-otp",
+        "/api/telemetry/track",
+        "/api/telemetry/daily-digest",
+    }
+    decoded_user = None
+    if path.startswith("/api/") and path not in public_paths:
+        auth_h = request.headers.get("authorization") or ""
+        token = auth_h[7:].strip() if auth_h.lower().startswith("bearer ") else (request.cookies.get("sp_session") or "").strip() or None
+        decoded_user = auth_service.verify_token(token)
+        if not decoded_user:
+            return _apply_ml_security_headers(
+                JSONResponse(
+                    status_code=401,
+                    content={"status": "error", "message": "Authentication required."},
+                )
+            )
+        request.state.user = decoded_user
+
+    # Bind workspace ID strictly to authenticated user_id so guessing X-Workspace-Id never crosses tenants
+    if decoded_user and decoded_user.get("user_id"):
+        u_hash = hashlib.sha256(str(decoded_user["user_id"]).encode("utf-8")).hexdigest()[:10]
+        ws_id = f"u{u_hash}_{client_ws}"[:48]
+    else:
+        ws_id = client_ws
+
     t1 = _CURRENT_WS_ID.set(ws_id)
     t2 = dataset_manager.CURRENT_WS_ID.set(ws_id)
     t3 = model_store.CURRENT_MODEL_WS_ID.set(ws_id)
     try:
-        path = request.url.path
-        public_paths = {
-            "/api/health",
-            "/api/auth/providers",
-            "/api/auth/google/send-otp",
-            "/api/auth/google/verify-otp",
-            "/api/auth/email/send-otp",
-            "/api/auth/email/verify-otp",
-            "/api/auth/phone/send-otp",
-            "/api/auth/phone/verify-otp",
-            "/api/telemetry/track",
-            "/api/telemetry/daily-digest",
-        }
-        if path.startswith("/api/") and path not in public_paths:
-            auth_h = request.headers.get("authorization") or ""
-            token = auth_h[7:].strip() if auth_h.lower().startswith("bearer ") else None
-            decoded = auth_service.verify_token(token)
-            if not decoded:
-                return JSONResponse(
-                    status_code=401,
-                    content={"status": "error", "message": "Authentication required."},
-                )
-            request.state.user = decoded
-
         skip_sync_paths = {
             "/api/workspace/sync",
             "/api/dataset/upload",
@@ -348,20 +374,19 @@ async def workspace_isolation_middleware(request: Request, call_next):
                     else:
                         loaded_ok = _activate_preset_sync(req_ds_id)
                 if not loaded_ok or (req_ds_ver and STATE.get("dataset_version") != req_ds_ver):
-                    return JSONResponse(
-                        status_code=409,
-                        content={
-                            "status": "error",
-                            "code": "WORKSPACE_SYNC_REQUIRED",
-                            "dataset_id": req_ds_id,
-                            "message": "Workspace dataset synchronization required.",
-                        },
+                    return _apply_ml_security_headers(
+                        JSONResponse(
+                            status_code=409,
+                            content={
+                                "status": "error",
+                                "code": "WORKSPACE_SYNC_REQUIRED",
+                                "dataset_id": req_ds_id,
+                                "message": "Workspace dataset synchronization required.",
+                            },
+                        )
                     )
         response = await call_next(request)
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-        return response
+        return _apply_ml_security_headers(response)
     finally:
         model_store.CURRENT_MODEL_WS_ID.reset(t3)
         dataset_manager.CURRENT_WS_ID.reset(t2)
@@ -372,9 +397,13 @@ async def workspace_isolation_middleware(request: Request, call_next):
 async def sync_workspace_dataset(payload: Dict[str, Any]):
     """Restores a visitor's uploaded or cleaned dataset seamlessly onto a cold serverless container."""
     csv_text = payload.get("csv_text")
-    ds_id = payload.get("dataset_id")
-    if not ds_id:
+    raw_ds_id = payload.get("dataset_id")
+    if not raw_ds_id:
         return JSONResponse(status_code=400, content={"status": "error", "message": "dataset_id is required."})
+    try:
+        ds_id = dataset_manager._validate_safe_dataset_id(str(raw_ds_id))
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"status": "error", "message": str(exc)})
 
     if not csv_text:
         if _activate_preset_sync(ds_id):
@@ -657,6 +686,7 @@ async def py_telemetry_track(request: Request):
         user=decoded_user,
         client_meta=body.get("client_meta") if isinstance(body.get("client_meta"), dict) else {},
         enforce_rate_limit=True,
+        trusted_server_event=False,
     )
     return {"success": True, "data": res}
 
@@ -1977,7 +2007,8 @@ async def run_ensemble_cv(payload: Dict[str, Any]):
 # API: DYNAMIC OUTCOME INFERENCE
 # =====================================================================
 @app.post("/api/prediction/infer")
-async def run_student_prediction(payload: Dict[str, Any]):
+async def run_student_prediction(payload: Dict[str, Any], request: Request):
+    user = getattr(request.state, "user", None) or {}
     df = get_current_df()
     student_id = payload.get("student_id", "REC-001")
     mode = payload.get("mode", "early_warning")
@@ -2030,6 +2061,7 @@ async def run_student_prediction(payload: Dict[str, Any]):
         risk_category=pred["risk_category"],
         model_used=pred["model_used"],
         input_features=sanitized,
+        owner_user_id=str(user.get("user_id") or ""),
     )
 
     return {
@@ -2052,20 +2084,47 @@ async def run_student_prediction(payload: Dict[str, Any]):
 # API: PREDICTION AUDIT HISTORY
 # =====================================================================
 @app.get("/api/history/list")
-async def list_history(search: Optional[str] = None, risk: Optional[str] = None):
-    history_df = get_all_predictions(search_query=search, risk_filter=risk)
+async def list_history(request: Request, search: Optional[str] = None, risk: Optional[str] = None):
+    user = getattr(request.state, "user", None) or {}
+    history_df = get_all_predictions(
+        search_query=search,
+        risk_filter=risk,
+        owner_user_id=str(user.get("user_id") or ""),
+        is_admin=auth_service.is_admin_user(user),
+    )
     return {"history": history_df.to_dict(orient="records")}
 
 
 @app.delete("/api/history/delete/{record_id}")
-async def delete_history_record(record_id: int):
-    success = delete_prediction(record_id)
+async def delete_history_record(record_id: int, request: Request):
+    user = getattr(request.state, "user", None) or {}
+    success = delete_prediction(
+        record_id,
+        owner_user_id=str(user.get("user_id") or ""),
+        is_admin=auth_service.is_admin_user(user),
+    )
     return {"status": "success" if success else "not_found", "deleted_id": record_id}
 
 
 @app.post("/api/history/clear")
-async def clear_history_api():
-    count = clear_all_predictions()
+async def clear_history_api(request: Request):
+    user = getattr(request.state, "user", None) or {}
+    is_admin = auth_service.is_admin_user(user)
+    count = clear_all_predictions(
+        owner_user_id=str(user.get("user_id") or ""),
+        is_admin=is_admin,
+    )
+    try:
+        telemetry_service.record_event(
+            headers=dict(request.headers),
+            client_host=request.client.host if request.client else None,
+            event_type="tab_view",
+            page_or_tab="history",
+            action_detail=f"Cleared {count} prediction record(s) (admin={is_admin})",
+            user=user,
+        )
+    except Exception:
+        pass
     return {"status": "success", "purged_count": count}
 
 
@@ -2073,13 +2132,17 @@ async def clear_history_api():
 # API: REPORT EXPORTS (PDF, EXCEL, CSV)
 # =====================================================================
 @app.get("/api/export/pdf")
-async def export_pdf():
+async def export_pdf(request: Request):
+    user = getattr(request.state, "user", None) or {}
     df = get_current_df()
     meta = get_dataset_metadata(df)
     clf = STATE.get("active_single_clf")
     reg = STATE.get("active_mlr_bundle")
     prof = STATE.get("kmeans_profiles")
-    history_df = get_all_predictions()
+    history_df = get_all_predictions(
+        owner_user_id=str(user.get("user_id") or ""),
+        is_admin=auth_service.is_admin_user(user),
+    )
 
     pdf_bytes = generate_pdf_report(
         dataset_name=STATE["active_dataset_name"],
@@ -2093,15 +2156,19 @@ async def export_pdf():
     return StreamingResponse(
         io.BytesIO(pdf_bytes),
         media_type="application/pdf",
-        headers={"Content-Disposition": f"attachment; filename=report_{STATE['active_dataset_id'].lower()}.pdf"},
+        headers={"Content-Disposition": f"attachment; filename=report_{_safe_dl_name(STATE['active_dataset_id'])}.pdf"},
     )
 
 
 @app.get("/api/export/excel")
-async def export_excel():
+async def export_excel(request: Request):
+    user = getattr(request.state, "user", None) or {}
     df = get_current_df()
     meta = get_dataset_metadata(df)
-    history_df = get_all_predictions()
+    history_df = get_all_predictions(
+        owner_user_id=str(user.get("user_id") or ""),
+        is_admin=auth_service.is_admin_user(user),
+    )
 
     excel_bytes = export_complete_excel_workbook(
         dataset_name=STATE["active_dataset_name"],
@@ -2112,7 +2179,7 @@ async def export_excel():
     return StreamingResponse(
         io.BytesIO(excel_bytes),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f"attachment; filename=analytics_{STATE['active_dataset_id'].lower()}.xlsx"},
+        headers={"Content-Disposition": f"attachment; filename=analytics_{_safe_dl_name(STATE['active_dataset_id'])}.xlsx"},
     )
 
 
@@ -2124,13 +2191,17 @@ async def export_cleaned_csv():
     return StreamingResponse(
         io.BytesIO(csv_bytes),
         media_type="text/csv",
-        headers={"Content-Disposition": f"attachment; filename=cleaned_{STATE['active_dataset_id'].lower()}.csv"},
+        headers={"Content-Disposition": f"attachment; filename=cleaned_{_safe_dl_name(STATE['active_dataset_id'])}.csv"},
     )
 
 
 @app.get("/api/export/history_csv")
-async def export_history_csv():
-    df = get_all_predictions()
+async def export_history_csv(request: Request):
+    user = getattr(request.state, "user", None) or {}
+    df = get_all_predictions(
+        owner_user_id=str(user.get("user_id") or ""),
+        is_admin=auth_service.is_admin_user(user),
+    )
     csv_bytes = df_to_csv_bytes(df)
     return StreamingResponse(
         io.BytesIO(csv_bytes),
@@ -2141,4 +2212,4 @@ async def export_history_csv():
 
 if __name__ == "__main__":
     print("Starting Multi-Dataset Analytics Server (FastAPI)...")
-    uvicorn.run("app:app", host="0.0.0.0", port=8501, reload=False)
+    uvicorn.run("app:app", host=os.environ.get("HOST", "127.0.0.1"), port=int(os.environ.get("PORT", "8501")), reload=False)

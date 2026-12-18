@@ -84,9 +84,13 @@ export default function ProfileModal({ isOpen, onClose, currentUser, onProfileUp
         avatar: avatar || null
       });
       if (res?.success && res.user) {
-        if (res.token) localStorage.setItem('campus_token', res.token);
-        localStorage.setItem('campus_user', JSON.stringify(res.user));
-        onProfileUpdated(res.user, res.token);
+        try {
+          localStorage.removeItem('campus_token');
+          localStorage.setItem('campus_user', JSON.stringify(res.user));
+        } catch {
+          // ignore
+        }
+        onProfileUpdated(res.user, res.token || null);
         setSuccessMsg('Profile saved!');
         setTimeout(() => onClose(), 550);
       }

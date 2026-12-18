@@ -2,13 +2,18 @@ const express = require('express');
 const router = express.Router();
 const { Prediction } = require('../models');
 const { runStudentInference } = require('../utils/pythonMlClient');
+const { isPortalAdminUser } = require('../middleware/auth');
 
-// GET all predictions with pagination and filtering
+// GET all predictions strictly scoped to authenticated owner (or all for admin)
 router.get('/', async (req, res) => {
   try {
     const { risk_tier, mode, search, page = 1, limit = 50 } = req.query;
     const query = {};
+    const admin = isPortalAdminUser(req.user);
 
+    if (!admin) {
+      query.owner_user_id = String(req.user?.user_id || '');
+    }
     if (risk_tier) query.risk_tier = risk_tier;
     if (mode) query.mode = mode;
 
@@ -66,6 +71,7 @@ router.post('/', async (req, res) => {
 
     const predictionDoc = await Prediction.create({
       prediction_id: 'PRED-' + Date.now(),
+      owner_user_id: String(req.user?.user_id || ''),
       student_id,
       student_name,
       mode,
@@ -92,9 +98,16 @@ router.post('/', async (req, res) => {
   }
 });
 
-// DELETE prediction by ID
+// DELETE prediction by ID (strictly owned by caller unless admin)
 router.delete('/:id', async (req, res) => {
   try {
+    const admin = isPortalAdminUser(req.user);
+    if (!admin) {
+      const target = await Prediction.findById(req.params.id);
+      if (!target || String(target.owner_user_id || '') !== String(req.user?.user_id || '')) {
+        return res.status(404).json({ success: false, error: 'Prediction not found' });
+      }
+    }
     const deleted = await Prediction.findByIdAndDelete(req.params.id);
     if (!deleted) {
       return res.status(404).json({ success: false, error: 'Prediction not found' });

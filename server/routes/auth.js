@@ -6,7 +6,20 @@ const axios = require('axios');
 const router = express.Router();
 const { User } = require('../models');
 const { PYTHON_URL } = require('../utils/pythonMlClient');
-const { TOKEN_SECRET, PORTAL_ADMIN_EMAIL, isPortalAdminUser, verifySignedToken, requireAdmin } = require('../middleware/auth');
+const { TOKEN_SECRET, PORTAL_ADMIN_EMAIL, extractSessionToken, revokeSignedToken, isPortalAdminUser, verifySignedToken, requireAdmin } = require('../middleware/auth');
+
+const PASSWORD_AUTH_ENABLED = ['1', 'true', 'yes'].includes(String(process.env.ENABLE_PASSWORD_AUTH || '').trim().toLowerCase());
+
+function attachSessionCookie(res, token) {
+  if (!token) return;
+  res.cookie('sp_session', token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL),
+    maxAge: 24 * 60 * 60 * 1000,
+    path: '/'
+  });
+}
 
 const OAUTH_CONFIG_PATH = path.join(__dirname, '..', 'data', 'oauth_config.json');
 const UID_RE = /^[A-Za-z0-9_.-]{3,32}$/;
@@ -73,6 +86,7 @@ function signPayload(payloadObj) {
 function formatSessionResponse(user, extra = {}) {
   const safeRole = isPortalAdminUser(user) ? 'admin' : 'student';
   const payload = {
+    jti: crypto.randomBytes(12).toString('hex'),
     user_id: user.user_id,
     email: user.email,
     name: user.name,
@@ -158,8 +172,11 @@ router.post('/google/config', requireAdmin, (req, res) => {
   });
 });
 
-// POST /api/auth/login -> Standard User ID / Email + Password sign in
+// POST /api/auth/login -> Standard User ID / Email + Password sign in (disabled unless ENABLE_PASSWORD_AUTH=true)
 router.post('/login', async (req, res) => {
+  if (!PASSWORD_AUTH_ENABLED) {
+    return res.status(410).json({ success: false, error: 'Password sign-in is disabled. Sign in with Email or Google OTP.' });
+  }
   try {
     await ensureDefaultUsers();
     const { identifier, password } = req.body || {};
@@ -196,14 +213,18 @@ router.post('/login', async (req, res) => {
       visitor_id: req.body?.visitor_id,
       client_meta: req.body?.client_meta
     }, sessionRes.token);
+    attachSessionCookie(res, sessionRes.token);
     res.json(sessionRes);
   } catch (err) {
     res.status(500).json({ success: false, error: 'Authentication failed.' });
   }
 });
 
-// POST /api/auth/register -> Register a new portal user
+// POST /api/auth/register -> Register a new portal user (disabled unless ENABLE_PASSWORD_AUTH=true)
 router.post('/register', async (req, res) => {
+  if (!PASSWORD_AUTH_ENABLED) {
+    return res.status(410).json({ success: false, error: 'Password registration is disabled. Sign in with Email or Google OTP.' });
+  }
   try {
     const { user_id, email, name, password, department } = req.body || {};
     const cleanId = String(user_id || '').trim();
@@ -220,8 +241,8 @@ router.post('/register', async (req, res) => {
     if (cleanName.length < 2) {
       return res.status(400).json({ success: false, error: 'Full name must be at least 2 characters.' });
     }
-    if (cleanPwd.length < 6) {
-      return res.status(400).json({ success: false, error: 'Password must be at least 6 characters.' });
+    if (cleanPwd.length < 10 || !/[A-Za-z]/.test(cleanPwd) || !/\d/.test(cleanPwd)) {
+      return res.status(400).json({ success: false, error: 'Password must be at least 10 characters and include letters and numbers.' });
     }
     if (cleanEmail === PORTAL_ADMIN_EMAIL) {
       return res.status(400).json({ success: false, error: 'This administrator email requires Email OTP or Google verification.' });
@@ -255,10 +276,19 @@ router.post('/register', async (req, res) => {
       visitor_id: req.body?.visitor_id,
       client_meta: req.body?.client_meta
     }, sessionRes.token);
+    attachSessionCookie(res, sessionRes.token);
     res.status(201).json(sessionRes);
   } catch (err) {
     res.status(500).json({ success: false, error: 'Registration failed.' });
   }
+});
+
+// POST /api/auth/logout -> Revoke session token and clear cookie
+router.post('/logout', (req, res) => {
+  const token = extractSessionToken(req);
+  if (token) revokeSignedToken(token);
+  res.clearCookie('sp_session', { path: '/', sameSite: 'lax' });
+  res.json({ success: true, message: 'Signed out.' });
 });
 
 // Proxy Google OAuth + OTP flows through hardened Python auth service

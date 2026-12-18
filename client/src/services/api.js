@@ -90,12 +90,14 @@ function captureSnapshotPayload(resData) {
 
 const api = axios.create({
   baseURL: '/api',
+  withCredentials: true,
   headers: {
     'Content-Type': 'application/json'
   }
 });
 
-// Attach workspace + active dataset + visitor/session telemetry + Bearer auth headers on every request
+// Attach workspace + active dataset + visitor/session telemetry headers on every request
+// (Authentication JWT lives strictly inside the HttpOnly SameSite=Lax sp_session cookie.)
 api.interceptors.request.use((config) => {
   config.headers = config.headers || {};
   config.headers['X-Workspace-Id'] = getWorkspaceId();
@@ -103,14 +105,6 @@ api.interceptors.request.use((config) => {
   config.headers['x-sp-session-id'] = getSessionId();
   if (activeDatasetMeta.id) config.headers['X-Dataset-Id'] = activeDatasetMeta.id;
   if (activeDatasetMeta.version) config.headers['X-Dataset-Version'] = activeDatasetMeta.version;
-  try {
-    const token = localStorage.getItem('campus_token');
-    if (token && !config.headers.Authorization) {
-      config.headers.Authorization = `Bearer ${token}`;
-    }
-  } catch {
-    // ignore storage access issues
-  }
   return config;
 });
 
@@ -164,18 +158,12 @@ api.interceptors.response.use(
       const snap = inMemorySnapshot || (activeDatasetMeta.id ? { dataset_id: activeDatasetMeta.id } : null);
       if (snap) {
         if (!pendingSyncPromise) {
-          let syncAuth = null;
-          try {
-            syncAuth = localStorage.getItem('campus_token');
-          } catch {
-            syncAuth = null;
-          }
           pendingSyncPromise = axios
             .post('/api/ml/workspace/sync', snap, {
+              withCredentials: true,
               headers: {
                 'Content-Type': 'application/json',
                 'X-Workspace-Id': getWorkspaceId(),
-                ...(syncAuth ? { Authorization: `Bearer ${syncAuth}` } : {}),
                 ...(activeDatasetMeta.id ? { 'X-Dataset-Id': activeDatasetMeta.id } : {}),
                 ...(activeDatasetMeta.version ? { 'X-Dataset-Version': activeDatasetMeta.version } : {})
               }
@@ -237,9 +225,8 @@ export const requestEmailOtp = (payload) => api.post('/auth/email/send-otp', wit
 export const verifyEmailOtp = (payload) => api.post('/auth/email/verify-otp', withClientMeta(payload)).then(res => res.data);
 export const requestPhoneOtp = (payload) => api.post('/auth/phone/send-otp', withClientMeta(payload)).then(res => res.data);
 export const verifyPhoneOtp = (payload) => api.post('/auth/phone/verify-otp', withClientMeta(payload)).then(res => res.data);
-export const checkAuthSession = (token) => api.get('/auth/me', {
-  headers: { Authorization: `Bearer ${token}` }
-}).then(res => res.data);
+export const checkAuthSession = () => api.get('/auth/me').then(res => res.data);
+export const logoutAccount = () => api.post('/auth/logout').then(res => res.data);
 export const getUserProfile = () => api.get('/auth/profile').then(res => res.data);
 export const updateUserProfile = (payload) => api.put('/auth/profile', withClientMeta(payload)).then(res => res.data);
 
