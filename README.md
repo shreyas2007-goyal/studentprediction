@@ -439,11 +439,14 @@ The application includes 21 automated unit and integration tests covering data c
 
 ## 17. Vercel Deployment & Visitor Dataset Support
 
-This repository is preconfigured for 1-click deployment on **Vercel** (`vercel.json` + unified Python ASGI entrypoint `api/index.py` + Vite React static frontend `client/dist`):
+Live Production URL: **https://studentprediction-chi.vercel.app**
+
+This repository is preconfigured for automatic GitHub → Vercel deployment (`vercel.json` + `.python-version` pinning Python `3.12` + unified ASGI entrypoint `api/index.py` + Vite React static frontend `client/dist`):
 
 - **Unified Serverless API (`api/index.py`)**: Serves `/api/health`, `/api/auth/*`, `/api/stats`, `/api/predictions*`, and all `/api/ml/*` analytics/ML/chart-export routes cleanly inside a 60s Python Serverless Function (`requirements.txt`).
 - **Visitor Dataset Isolation**: Every browser visitor receives an isolated `X-Workspace-Id` session. Uploading any custom `.csv`, `.tsv`, `.txt`, `.xlsx`, `.xls`, or `.docx` dataset via **Put Dataset** / **Upload CSV** reconfigures charts, data cleaning, EDA, regression/classification training, predictions, and chart downloads (PNG/JPEG) onto that visitor's uploaded dataset cleanly with automatic stateless cold-start re-sync (`/api/ml/workspace/sync`).
-- **Optional Production Environment Variables on Vercel**:
+- **Required & Optional Vercel Environment Variables** *(Production & Preview)*:
+  - `VERCEL_SUPPORT_LARGE_FUNCTIONS=1` — Enables Vercel Fluid Compute Large Functions for the Scikit-Learn + SciPy + Pandas + Matplotlib runtime bundle.
   - `AUTH_SECRET` — Random secret key for signing persistent login session tokens.
-  - `GOOGLE_CLIENT_ID` — Google OAuth Web Client ID if live Google Sign-In is enabled on your Vercel domain.
+  - `GOOGLE_CLIENT_ID` *(optional)* — Google OAuth Web Client ID if live Google Sign-In is enabled on your Vercel domain.
 
