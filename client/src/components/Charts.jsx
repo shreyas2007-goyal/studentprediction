@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
+import ChartExportButtons from './ChartExportButtons';
 
 /**
- * Compact 36px SVG circular progress ring used in the TopBar card (e.g. 67% / 90%)
+ * Compact 36px SVG circular progress ring used in the TopBar card
  */
 export function ProgressCircleMini({ percent = 67, size = 36, color = '#49C98E' }) {
   const strokeWidth = 3.5;
@@ -39,7 +40,7 @@ export function ProgressCircleMini({ percent = 67, size = 36, color = '#49C98E' 
 }
 
 /**
- * Thick Donut Chart with centered KPI readout & 2-column colored square legend underneath
+ * Thick Donut Chart with centered KPI readout, 2-column legend & PNG/JPEG download
  */
 export function DonutRingChart({
   title,
@@ -49,6 +50,7 @@ export function DonutRingChart({
   showPercent = false,
   size = 152
 }) {
+  const cardRef = useRef(null);
   const [hoveredIdx, setHoveredIdx] = useState(null);
   const total = segments.reduce((acc, s) => acc + (s.value || 0), 0) || 1;
   const strokeWidth = 22;
@@ -58,9 +60,10 @@ export function DonutRingChart({
   let cumulative = 0;
 
   return (
-    <div className="sa-card p-5 flex flex-col justify-between h-full">
-      <div className="flex items-center justify-between mb-3">
+    <div ref={cardRef} className="sa-card p-5 flex flex-col justify-between h-full">
+      <div className="flex items-center justify-between gap-2 mb-3">
         <h4 className="text-sm font-bold text-[#1D2433]">{title}</h4>
+        <ChartExportButtons targetRef={cardRef} filenameBase={title} />
       </div>
 
       <div className="flex flex-col items-center justify-center my-2">
@@ -114,7 +117,7 @@ export function DonutRingChart({
         </div>
       </div>
 
-      {/* Compact 2-column square legend matching screenshot */}
+      {/* Compact 2-column square legend */}
       <div className="grid grid-cols-2 gap-x-4 gap-y-2 pt-3 mt-2 border-t border-[#F1F4F9]">
         {segments.map((seg, i) => {
           const pct = Math.round(((seg.value || 0) / total) * 100);
@@ -141,33 +144,38 @@ export function DonutRingChart({
 }
 
 /**
- * Horizontal Segmented Stacked Progress Bars with inline crisp number pills
- * Matches "Question Completion" in the reference design
+ * Horizontal Segmented Stacked Progress Bars with inline number pills & PNG/JPEG download
  */
 export function SegmentedHorizontalBars({
   title,
   rows = [],
   showPercent = false,
-  legendSeries = []
+  legendSeries = [],
+  tierLabels = { pass: 'Strong Pass', fail: 'At-Risk / Fail', borderline: 'Borderline' }
 }) {
+  const cardRef = useRef(null);
+
   return (
-    <div className="sa-card p-5 flex flex-col justify-between h-full">
+    <div ref={cardRef} className="sa-card p-5 flex flex-col justify-between h-full">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-        <h4 className="text-sm font-bold text-[#1D2433]">{title}</h4>
-        <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#525E75]">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-[3px] bg-[#49C98E]"></span>
-            Strong Pass (≥12)
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-[3px] bg-[#EE786A]"></span>
-            At-Risk / Fail (&lt;10)
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-[3px] bg-[#F5A479]"></span>
-            Borderline (10–11)
-          </span>
+        <div className="flex flex-wrap items-center gap-3">
+          <h4 className="text-sm font-bold text-[#1D2433]">{title}</h4>
+          <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#525E75]">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-[3px] bg-[#49C98E]"></span>
+              {tierLabels.pass}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-[3px] bg-[#EE786A]"></span>
+              {tierLabels.fail}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-[3px] bg-[#F5A479]"></span>
+              {tierLabels.borderline}
+            </span>
+          </div>
         </div>
+        <ChartExportButtons targetRef={cardRef} filenameBase={title} />
       </div>
 
       {/* Sub-legend for row identifiers */}
@@ -194,9 +202,9 @@ export function SegmentedHorizontalBars({
 
           return (
             <div key={idx} className="flex items-center gap-3">
-              <div className="w-24 flex items-center gap-2 flex-shrink-0">
+              <div className="w-28 flex items-center gap-2 flex-shrink-0">
                 <span className="w-2.5 h-2.5 rounded-[3px] flex-shrink-0" style={{ backgroundColor: row.color || '#8574F7' }}></span>
-                <span className="text-[11px] font-semibold text-[#525E75] truncate">{row.label}</span>
+                <span className="text-[11px] font-semibold text-[#525E75] truncate" title={row.label}>{row.label}</span>
               </div>
 
               <div className="flex-1 h-4 rounded-full bg-[#EFF2F8] overflow-hidden flex items-center p-0.5 gap-0.5">
@@ -204,7 +212,7 @@ export function SegmentedHorizontalBars({
                   <div
                     style={{ width: `${pPct}%` }}
                     className="h-full bg-[#49C98E] rounded-l-full flex items-center justify-center transition-all duration-500 relative"
-                    title={`Strong Pass: ${row.pass}`}
+                    title={`${tierLabels.pass}: ${row.pass}`}
                   >
                     {pPct > 10 && (
                       <span className="px-1.5 py-0.2 rounded bg-white/95 text-[#1D2433] text-[9px] font-bold shadow-sm tabular-nums leading-tight">
@@ -217,7 +225,7 @@ export function SegmentedHorizontalBars({
                   <div
                     style={{ width: `${fPct}%` }}
                     className="h-full bg-[#EE786A] flex items-center justify-center transition-all duration-500"
-                    title={`Fail / At-Risk: ${row.fail}`}
+                    title={`${tierLabels.fail}: ${row.fail}`}
                   >
                     {fPct > 10 && (
                       <span className="px-1.5 py-0.2 rounded bg-white/95 text-[#1D2433] text-[9px] font-bold shadow-sm tabular-nums leading-tight">
@@ -230,7 +238,7 @@ export function SegmentedHorizontalBars({
                   <div
                     style={{ width: `${bPct}%` }}
                     className="h-full bg-[#F5A479] rounded-r-full flex items-center justify-center transition-all duration-500"
-                    title={`Borderline: ${row.borderline}`}
+                    title={`${tierLabels.borderline}: ${row.borderline}`}
                   >
                     {bPct > 10 && (
                       <span className="px-1.5 py-0.2 rounded bg-white/95 text-[#1D2433] text-[9px] font-bold shadow-sm tabular-nums leading-tight">
@@ -241,7 +249,7 @@ export function SegmentedHorizontalBars({
                 )}
               </div>
 
-              <span className="w-11 text-right text-[11px] font-bold text-[#1D2433] tabular-nums">
+              <span className="w-12 text-right text-[11px] font-bold text-[#1D2433] tabular-nums">
                 {showPercent ? '100%' : total}
               </span>
             </div>
@@ -253,28 +261,37 @@ export function SegmentedHorizontalBars({
 }
 
 /**
- * Vertical Stacked Column Track Groups inside framed inner sub-cards
- * Matches "Difficulty-wise Question Completion (Easy / Medium / Hard)" in the mockup
+ * Vertical Stacked Column Track Groups with PNG/JPEG download
  */
-export function VerticalStackedColumnGroups({ title, groups = [], showPercent = false }) {
+export function VerticalStackedColumnGroups({
+  title,
+  groups = [],
+  showPercent = false,
+  tierLabels = { pass: 'Strong Pass', fail: 'Fail / At-Risk', borderline: 'Borderline' }
+}) {
+  const cardRef = useRef(null);
+
   return (
-    <div className="sa-card p-5 flex flex-col justify-between h-full">
+    <div ref={cardRef} className="sa-card p-5 flex flex-col justify-between h-full">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-        <h4 className="text-sm font-bold text-[#1D2433]">{title}</h4>
-        <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#525E75]">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-[3px] bg-[#49C98E]"></span>
-            Pass (≥12)
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-[3px] bg-[#EE786A]"></span>
-            Fail (&lt;10)
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-[3px] bg-[#F5A479]"></span>
-            Borderline
-          </span>
+        <div className="flex flex-wrap items-center gap-3">
+          <h4 className="text-sm font-bold text-[#1D2433]">{title}</h4>
+          <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#525E75]">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-[3px] bg-[#49C98E]"></span>
+              {tierLabels.pass}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-[3px] bg-[#EE786A]"></span>
+              {tierLabels.fail}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-[3px] bg-[#F5A479]"></span>
+              {tierLabels.borderline}
+            </span>
+          </div>
         </div>
+        <ChartExportButtons targetRef={cardRef} filenameBase={title} />
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
@@ -282,7 +299,7 @@ export function VerticalStackedColumnGroups({ title, groups = [], showPercent = 
           const maxColTotal = Math.max(1, ...grp.columns.map(c => c.total || 1));
           return (
             <div key={gIdx} className="sa-card-sub p-3.5 flex flex-col items-center">
-              <span className="text-xs font-bold text-[#1D2433] mb-3">{grp.stage}</span>
+              <span className="text-xs font-bold text-[#1D2433] mb-3 truncate max-w-full">{grp.stage}</span>
               <div className="flex items-end justify-around w-full gap-2 h-36 px-1">
                 {grp.columns.map((col, cIdx) => {
                   const total = Math.max(1, col.total || (col.low_risk + col.moderate_risk + col.high_risk));
@@ -309,7 +326,7 @@ export function VerticalStackedColumnGroups({ title, groups = [], showPercent = 
                             <div
                               style={{ height: `${passH}%` }}
                               className="w-full bg-[#49C98E] flex items-center justify-center text-[9px] font-bold text-white tabular-nums"
-                              title={`Strong Pass: ${col.low_risk}`}
+                              title={`${tierLabels.pass}: ${col.low_risk}`}
                             >
                               {passH > 18 ? fmt(col.low_risk) : ''}
                             </div>
@@ -318,7 +335,7 @@ export function VerticalStackedColumnGroups({ title, groups = [], showPercent = 
                             <div
                               style={{ height: `${failH}%` }}
                               className="w-full bg-[#EE786A] flex items-center justify-center text-[9px] font-bold text-white tabular-nums"
-                              title={`At-Risk Fail: ${col.high_risk}`}
+                              title={`${tierLabels.fail}: ${col.high_risk}`}
                             >
                               {failH > 18 ? fmt(col.high_risk) : ''}
                             </div>
@@ -327,7 +344,7 @@ export function VerticalStackedColumnGroups({ title, groups = [], showPercent = 
                             <div
                               style={{ height: `${modH}%` }}
                               className="w-full bg-[#F5A479] flex items-center justify-center text-[9px] font-bold text-white tabular-nums"
-                              title={`Borderline: ${col.moderate_risk}`}
+                              title={`${tierLabels.borderline}: ${col.moderate_risk}`}
                             >
                               {modH > 18 ? fmt(col.moderate_risk) : ''}
                             </div>
@@ -336,7 +353,7 @@ export function VerticalStackedColumnGroups({ title, groups = [], showPercent = 
                       </div>
                       <span
                         className="mt-1.5 inline-flex items-center gap-1 text-[10px] font-semibold text-[#64748B]"
-                        title={`Study commitment tier: ${col.group}`}
+                        title={`Tier: ${col.group}`}
                       >
                         <span className="w-1.5 h-1.5 rounded-sm" style={{ backgroundColor: groupColors[cIdx % 3] }}></span>
                         {col.group}
@@ -354,15 +371,15 @@ export function VerticalStackedColumnGroups({ title, groups = [], showPercent = 
 }
 
 /**
- * Pure SVG Spider / Radar Benchmark Chart
- * Matches the two side-by-side radar charts at the bottom-right of the reference design
+ * Pure SVG Spider / Radar Benchmark Chart with PNG/JPEG download
  */
 export function RadarBenchmarkChart({
   title,
   studentLabel = 'Selected Student',
   benchmarkLabel = 'Cohort Benchmark',
-  axes = [] // [{ label, benchmark, student }] values 0..100
+  axes = []
 }) {
+  const cardRef = useRef(null);
   const [hoveredAxis, setHoveredAxis] = useState(null);
   const size = 270;
   const cx = size / 2;
@@ -390,24 +407,26 @@ export function RadarBenchmarkChart({
       .join(' ');
 
   return (
-    <div className="sa-card p-5 flex flex-col">
+    <div ref={cardRef} className="sa-card p-5 flex flex-col">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-        <h4 className="text-sm font-bold text-[#1D2433]">{title}</h4>
-        <div className="flex items-center gap-3 text-[11px] font-medium text-[#525E75]">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#5267F2]/30 border-2 border-[#5267F2]"></span>
-            {benchmarkLabel}
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#EE786A]/30 border-2 border-[#EE786A]"></span>
-            {studentLabel}
-          </span>
+        <div>
+          <h4 className="text-sm font-bold text-[#1D2433]">{title}</h4>
+          <div className="flex items-center gap-3 text-[11px] font-medium text-[#525E75] mt-1">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-full bg-[#5267F2]/30 border-2 border-[#5267F2]"></span>
+              {benchmarkLabel}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-full bg-[#EE786A]/30 border-2 border-[#EE786A]"></span>
+              {studentLabel}
+            </span>
+          </div>
         </div>
+        <ChartExportButtons targetRef={cardRef} filenameBase={title} />
       </div>
 
       <div className="flex items-center justify-center relative">
         <svg viewBox={`0 0 ${size} ${size}`} className="w-full max-w-[295px] h-auto overflow-visible">
-          {/* Concentric Polygon Grid */}
           {levels.map((lvl, lIdx) => {
             const pts = Array.from({ length: n })
               .map((_, i) => {
@@ -426,7 +445,6 @@ export function RadarBenchmarkChart({
             );
           })}
 
-          {/* Radial Spokes + Axis Labels */}
           {axes.map((ax, i) => {
             const outer = getPoint(i, 100);
             const labelPt = getPoint(i, 124);
@@ -453,7 +471,6 @@ export function RadarBenchmarkChart({
             );
           })}
 
-          {/* Benchmark Polygon (Indigo) */}
           {axes.length > 0 && (
             <polygon
               points={toPolygonPoints('benchmark')}
@@ -464,7 +481,6 @@ export function RadarBenchmarkChart({
             />
           )}
 
-          {/* Individual Student Polygon (Coral) */}
           {axes.length > 0 && (
             <polygon
               points={toPolygonPoints('student')}
@@ -475,7 +491,6 @@ export function RadarBenchmarkChart({
             />
           )}
 
-          {/* Interactive Vertices */}
           {axes.map((ax, i) => {
             const bPt = getPoint(i, ax.benchmark);
             const sPt = getPoint(i, ax.student);
@@ -497,7 +512,7 @@ export function RadarBenchmarkChart({
           <div className="absolute bottom-1 right-1 bg-white border border-[#E5EAF3] shadow-card rounded-xl px-3 py-2 text-[11px] pointer-events-none">
             <div className="font-bold text-[#1D2433] mb-0.5">{hoveredAxis.label}</div>
             <div className="flex items-center gap-3">
-              <span className="text-[#EE786A] font-semibold">Student: {hoveredAxis.student}%</span>
+              <span className="text-[#EE786A] font-semibold">Record: {hoveredAxis.student}%</span>
               <span className="text-[#5267F2] font-semibold">Benchmark: {hoveredAxis.benchmark}%</span>
             </div>
           </div>

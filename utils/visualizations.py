@@ -4,8 +4,15 @@ Visualization utilities for publication-grade, interactive Plotly figures.
 from typing import List, Optional
 import numpy as np
 import pandas as pd
-import plotly.express as px
-import plotly.graph_objects as go
+try:
+    import plotly.express as px
+    import plotly.graph_objects as go
+except ImportError:
+    from typing import Any as _Any
+    class _GoStub:
+        Figure = _Any
+    px = None
+    go = _GoStub()
 import config
 
 PLOT_TEMPLATE = "plotly_white"

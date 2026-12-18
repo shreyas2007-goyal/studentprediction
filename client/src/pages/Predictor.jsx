@@ -99,7 +99,7 @@ export default function Predictor({ mlState, onPredictionSaved }) {
             Outcome Predictor ({activeDataset} · Target: {targetCol})
           </h2>
           <p className="text-xs text-[#8A94A6] mt-0.5">
-            Predicts continuous value and binary Pass/At-Risk class using Scikit-Learn pipelines.
+            Predicts target value and Pass/Fail class using trained model
           </p>
         </div>
 
@@ -112,7 +112,7 @@ export default function Predictor({ mlState, onPredictionSaved }) {
                 mode === 'early_warning' ? 'bg-[#5267F2] text-white shadow-sm' : 'text-[#64748B]'
               }`}
             >
-              Pre-Exam Features (No G1/G2)
+              Pre-Exam (No G1/G2)
             </button>
             <button
               type="button"
@@ -121,7 +121,7 @@ export default function Predictor({ mlState, onPredictionSaved }) {
                 mode === 'academic_stage' ? 'bg-[#5267F2] text-white shadow-sm' : 'text-[#64748B]'
               }`}
             >
-              Full Features (With G1/G2)
+              All Features (With G1/G2)
             </button>
           </div>
         )}

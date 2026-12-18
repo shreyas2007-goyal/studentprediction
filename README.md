@@ -434,3 +434,16 @@ The application includes 21 automated unit and integration tests covering data c
 2. Pedregosa, F., et al. (2011). *Scikit-learn: Machine Learning in Python.* Journal of Machine Learning Research, 12, 2825-2830.
 3. Barocas, S., Hardt, M., & Narayanan, A. (2019). *Fairness and Machine Learning: Limitations and Opportunities.* MIT Press.
 4. Lundberg, S. M., & Lee, S. I. (2017). *A unified approach to interpreting model predictions.* Advances in Neural Information Processing Systems (NeurIPS 2017).
+
+---
+
+## 17. Vercel Deployment & Visitor Dataset Support
+
+This repository is preconfigured for 1-click deployment on **Vercel** (`vercel.json` + unified Python ASGI entrypoint `api/index.py` + Vite React static frontend `client/dist`):
+
+- **Unified Serverless API (`api/index.py`)**: Serves `/api/health`, `/api/auth/*`, `/api/stats`, `/api/predictions*`, and all `/api/ml/*` analytics/ML/chart-export routes cleanly inside a 60s Python Serverless Function (`requirements.txt`).
+- **Visitor Dataset Isolation**: Every browser visitor receives an isolated `X-Workspace-Id` session. Uploading any custom `.csv`, `.tsv`, `.txt`, `.xlsx`, `.xls`, or `.docx` dataset via **Put Dataset** / **Upload CSV** reconfigures charts, data cleaning, EDA, regression/classification training, predictions, and chart downloads (PNG/JPEG) onto that visitor's uploaded dataset cleanly with automatic stateless cold-start re-sync (`/api/ml/workspace/sync`).
+- **Optional Production Environment Variables on Vercel**:
+  - `AUTH_SECRET` — Random secret key for signing persistent login session tokens.
+  - `GOOGLE_CLIENT_ID` — Google OAuth Web Client ID if live Google Sign-In is enabled on your Vercel domain.
+

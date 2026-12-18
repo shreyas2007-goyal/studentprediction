@@ -5,8 +5,15 @@ from typing import Dict, Any, List, Tuple
 import numpy as np
 import pandas as pd
 from scipy import stats
-import plotly.express as px
-import plotly.graph_objects as go
+try:
+    import plotly.express as px
+    import plotly.graph_objects as go
+except ImportError:
+    from typing import Any as _Any
+    class _GoStub:
+        Figure = _Any
+    px = None
+    go = _GoStub()
 import config
 from utils.visualizations import (
     apply_academic_styling,
@@ -51,8 +58,10 @@ def compute_correlations_with_target(df: pd.DataFrame, target: str = "G3") -> pd
     records = []
     for col in num_cols:
         clean_pair = df[[col, target]].dropna()
-        if len(clean_pair) > 2:
+        if len(clean_pair) > 2 and clean_pair[col].nunique() > 1 and clean_pair[target].nunique() > 1:
             r, p_val = stats.pearsonr(clean_pair[col], clean_pair[target])
+            if np.isnan(r) or np.isnan(p_val):
+                continue
             records.append({
                 "Feature": col,
                 "Pearson r": round(float(r), 4),
@@ -60,7 +69,10 @@ def compute_correlations_with_target(df: pd.DataFrame, target: str = "G3") -> pd
                 "p-value": f"{p_val:.2e}" if p_val < 0.001 else f"{p_val:.4f}",
                 "Significance": "p < 0.001 (Highly Sig.)" if p_val < 0.001 else ("p < 0.05 (Sig.)" if p_val < 0.05 else "Not Significant")
             })
-            
+
+    if not records:
+        return pd.DataFrame(columns=["Feature", "Pearson r", "Abs Correlation", "p-value", "Significance"])
+
     corr_df = pd.DataFrame(records).sort_values(by="Pearson r", ascending=False)
     return corr_df
 

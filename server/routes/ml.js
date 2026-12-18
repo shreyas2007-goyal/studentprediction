@@ -10,13 +10,18 @@ const upload = multer({
 });
 
 // Helper to safely proxy JSON requests to Python ML FastAPI service
-async function forwardToPython(req, res, path, method = 'get', data = null) {
+async function forwardToPython(req, res, path, method = 'get', data = null, timeoutMs = 30000) {
   try {
+    const forwardHeaders = { 'Content-Type': 'application/json' };
+    if (req.headers['x-workspace-id']) forwardHeaders['X-Workspace-Id'] = req.headers['x-workspace-id'];
+    if (req.headers['x-dataset-id']) forwardHeaders['X-Dataset-Id'] = req.headers['x-dataset-id'];
+    if (req.headers['x-dataset-version']) forwardHeaders['X-Dataset-Version'] = req.headers['x-dataset-version'];
+
     const config = {
       method,
       url: `${PYTHON_URL}${path}`,
-      timeout: 30000,
-      headers: { 'Content-Type': 'application/json' }
+      timeout: timeoutMs,
+      headers: forwardHeaders
     };
     if (data !== null) config.data = data;
     const response = await axios(config);
@@ -25,6 +30,7 @@ async function forwardToPython(req, res, path, method = 'get', data = null) {
     console.error(`Error forwarding to ${path}:`, err.message);
     return res.status(err.response?.status || 502).json({
       success: false,
+      code: err.response?.data?.code || null,
       error: err.response?.data?.message || err.response?.data?.detail || `ML Service error: ${err.message}`,
       details: err.response?.data || null
     });
@@ -63,8 +69,18 @@ router.post('/cohort/switch', (req, res) => {
   return forwardToPython(req, res, '/api/dataset/switch', 'post', { dataset_id: id, dataset_name: id });
 });
 
+router.post('/dataset/random', (req, res) => forwardToPython(req, res, '/api/dataset/random', 'post', req.body || {}, 60000));
 router.post('/dataset/configure', (req, res) => forwardToPython(req, res, '/api/dataset/configure', 'post', req.body || {}));
 router.delete('/dataset/:id', (req, res) => forwardToPython(req, res, `/api/dataset/${encodeURIComponent(req.params.id)}`, 'delete'));
+
+// Live Model Training & Saved Folder (Trained_Models/)
+router.post('/models/live-train', (req, res) => forwardToPython(req, res, '/api/models/live-train', 'post', req.body || {}, 90000));
+router.get('/models/saved', (req, res) => forwardToPython(req, res, '/api/models/saved'));
+router.post('/models/load', (req, res) => forwardToPython(req, res, '/api/models/load', 'post', req.body || {}));
+router.delete('/models/saved/:id', (req, res) => forwardToPython(req, res, `/api/models/saved/${encodeURIComponent(req.params.id)}`, 'delete'));
+
+// Workspace State Sync for stateless cold containers
+router.post('/workspace/sync', (req, res) => forwardToPython(req, res, '/api/workspace/sync', 'post', req.body || {}, 30000));
 
 // Multi-format file upload (.csv, .txt, .xlsx, .xls, .docx)
 router.post('/dataset/upload', upload.single('file'), async (req, res) => {
@@ -78,8 +94,12 @@ router.post('/dataset/upload', upload.single('file'), async (req, res) => {
     if (req.body.dataset_name) formData.append('dataset_name', req.body.dataset_name);
     if (req.body.sheet_name) formData.append('sheet_name', req.body.sheet_name);
 
+    const uploadHeaders = {};
+    if (req.headers['x-workspace-id']) uploadHeaders['X-Workspace-Id'] = req.headers['x-workspace-id'];
+
     const pyResp = await fetch(`${PYTHON_URL}/api/dataset/upload`, {
       method: 'POST',
+      headers: uploadHeaders,
       body: formData
     });
     const jsonBody = await pyResp.json();
@@ -103,8 +123,23 @@ router.post('/cleaning/reset', (req, res) => forwardToPython(req, res, '/api/cle
 // One-Click Train All Models
 router.post('/train-all', (req, res) => forwardToPython(req, res, '/api/train-all', 'post', req.body || {}));
 
-// EDA Overview
-router.get('/eda', (req, res) => forwardToPython(req, res, '/api/eda/overview'));
+// Exploratory Data Analysis (optional x_col / cat_col query parameters)
+router.get('/eda', (req, res) => {
+  const qs = new URLSearchParams(req.query).toString();
+  const suffix = qs ? `?${qs}` : '';
+  return forwardToPython(req, res, `/api/eda/overview${suffix}`);
+});
+
+// Chart Image Generator (PNG & JPEG)
+router.post('/charts/generate', (req, res) => forwardToPython(req, res, '/api/charts/generate', 'post', req.body || {}));
+router.get('/charts/download', async (req, res) => {
+  const qs = new URLSearchParams(req.query).toString();
+  const fmt = String(req.query.format || 'png').toLowerCase() === 'jpeg' || String(req.query.format || '').toLowerCase() === 'jpg' ? 'jpeg' : 'png';
+  const ctype = fmt === 'jpeg' ? 'image/jpeg' : 'image/png';
+  const ext = fmt === 'jpeg' ? 'jpg' : 'png';
+  const ctypeName = (req.query.chart_type || 'chart').replace(/[^a-zA-Z0-9_-]/g, '_');
+  return streamDownload(req, res, `/api/charts/download?${qs}`, ctype, `${ctypeName}.${ext}`);
+});
 
 // Regression
 router.post('/regression/simple', (req, res) => forwardToPython(req, res, '/api/regression/simple', 'post', req.body || {}));
@@ -126,33 +161,46 @@ router.post('/clustering/run', (req, res) => forwardToPython(req, res, '/api/clu
 router.post('/ensemble/cv', (req, res) => forwardToPython(req, res, '/api/ensemble/cv', 'post', req.body || {}));
 
 // Report & CSV Downloads
-async function streamDownload(res, pythonPath, contentType, filename) {
+async function streamDownload(req, res, pythonPath, contentType, filename) {
   try {
+    const forwardHeaders = {};
+    if (req.headers['x-workspace-id']) forwardHeaders['X-Workspace-Id'] = req.headers['x-workspace-id'];
+    if (req.headers['x-dataset-id']) forwardHeaders['X-Dataset-Id'] = req.headers['x-dataset-id'];
+    if (req.headers['x-dataset-version']) forwardHeaders['X-Dataset-Version'] = req.headers['x-dataset-version'];
     const response = await axios({
       method: 'get',
       url: `${PYTHON_URL}${pythonPath}`,
       responseType: 'stream',
-      timeout: 20000
+      timeout: 20000,
+      headers: forwardHeaders
     });
     res.setHeader('Content-Type', contentType);
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     response.data.pipe(res);
   } catch (err) {
-    res.status(502).json({ success: false, error: `Could not export ${filename}: ${err.message}` });
+    const status = err.response?.status || 502;
+    if (status === 409) {
+      return res.status(409).json({
+        success: false,
+        code: 'WORKSPACE_SYNC_REQUIRED',
+        error: 'Workspace session needs synchronization.'
+      });
+    }
+    res.status(status).json({ success: false, error: `Could not export ${filename}: ${err.message}` });
   }
 }
 
 router.get('/export/pdf', (req, res) =>
-  streamDownload(res, '/api/export/pdf', 'application/pdf', 'Performance_Report.pdf')
+  streamDownload(req, res, '/api/export/pdf', 'application/pdf', 'Performance_Report.pdf')
 );
 router.get('/export/excel', (req, res) =>
-  streamDownload(res, '/api/export/excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Performance_Analysis.xlsx')
+  streamDownload(req, res, '/api/export/excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Performance_Analysis.xlsx')
 );
 router.get('/export/cleaned-csv', (req, res) =>
-  streamDownload(res, '/api/export/cleaned_csv', 'text/csv', 'cleaned_dataset.csv')
+  streamDownload(req, res, '/api/export/cleaned_csv', 'text/csv', 'cleaned_dataset.csv')
 );
 router.get('/export/history-csv', (req, res) =>
-  streamDownload(res, '/api/export/history_csv', 'text/csv', 'prediction_history.csv')
+  streamDownload(req, res, '/api/export/history_csv', 'text/csv', 'prediction_history.csv')
 );
 
 module.exports = router;

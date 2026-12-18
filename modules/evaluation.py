@@ -5,8 +5,15 @@ Provides multi-model comparison tables, metric ranking, and confusion matrix int
 from typing import Dict, Any, List
 import pandas as pd
 import numpy as np
-import plotly.express as px
-import plotly.graph_objects as go
+try:
+    import plotly.express as px
+    import plotly.graph_objects as go
+except ImportError:
+    from typing import Any as _Any
+    class _GoStub:
+        Figure = _Any
+    px = None
+    go = _GoStub()
 import config
 from utils.visualizations import apply_academic_styling
 

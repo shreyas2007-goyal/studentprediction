@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   FlaskConical,
   TrendingUp,
@@ -6,25 +6,38 @@ import {
   Network,
   Scale,
   Play,
-  CheckCircle2
+  CheckCircle2,
+  Shuffle,
+  HardDrive
 } from 'lucide-react';
+import ChartExportButtons from '../components/ChartExportButtons';
 import {
   runSimpleRegression,
   runMultipleRegression,
   trainClassifiers,
   auditFairness,
   runClustering,
-  runEnsembleCV
+  runEnsembleCV,
+  selectRandomDataset,
+  liveTrainSelectedModel,
+  loadSavedModelById
 } from '../services/api';
 
-export default function ModelLab({ mlState }) {
+export default function ModelLab({ mlState, onDatasetChanged }) {
   const activeDataset = mlState?.active_dataset_name || 'Mathematics';
   const targetCol = mlState?.target_col || 'G3';
   const isBuiltin = mlState?.is_builtin !== false;
   const numericFeatures = (mlState?.numerical_columns || []).filter(c => c !== targetCol);
 
-  const [activeSubTab, setActiveSubTab] = useState('classification');
+  const [activeSubTab, setActiveSubTab] = useState('live');
   const [loading, setLoading] = useState(false);
+
+  const rocRef = useRef(null);
+  const regScatterRef = useRef(null);
+  const pcaRef = useRef(null);
+
+  const [liveAlgo, setLiveAlgo] = useState('logistic_regression');
+  const [liveSummary, setLiveSummary] = useState(mlState?.saved_model_info || null);
 
   const [clfAlgo, setClfAlgo] = useState('logistic_regression');
   const [clfMode, setClfMode] = useState('early_warning');
@@ -45,11 +58,69 @@ export default function ModelLab({ mlState }) {
   const [cvModel, setCvModel] = useState('random_forest');
   const [cvData, setCvData] = useState(null);
 
+  // Sync saved state when switching datasets WITHOUT auto-training untrained datasets
   useEffect(() => {
+    setClassData(null);
+    setRegData(null);
+    setFairnessData(null);
+    setClusterData(null);
+    setCvData(null);
+    setLiveSummary(mlState?.saved_model_info || null);
     if (numericFeatures.length > 0 && !numericFeatures.includes(simpleFeat)) {
       setSimpleFeat(numericFeatures[0]);
     }
-  }, [mlState?.active_dataset_id]);
+  }, [mlState?.active_dataset_id, mlState?.target_col, mlState?.is_cleaned]);
+
+  const handleLiveTrainNow = async () => {
+    setLoading(true);
+    try {
+      const res = await liveTrainSelectedModel({ algorithm: liveAlgo, mode: 'early_warning' });
+      if (res?.success) {
+        setLiveSummary(res.data.summary);
+        if (onDatasetChanged) await onDatasetChanged();
+      }
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleRandomDatasetAndRun = async (runLive = true) => {
+    setLoading(true);
+    try {
+      const res = await selectRandomDataset({
+        scope: 'kaggle',
+        run_live: runLive,
+        algorithm: liveAlgo
+      });
+      if (res?.success) {
+        if (runLive && res.data.live_result) {
+          setLiveSummary(res.data.live_result.summary);
+        } else {
+          setLiveSummary(null);
+        }
+        if (onDatasetChanged) await onDatasetChanged();
+      }
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleRunSavedRefresh = async () => {
+    if (!mlState?.active_dataset_id) return;
+    setLoading(true);
+    try {
+      const res = await loadSavedModelById(mlState.active_dataset_id);
+      if (res?.success) setLiveSummary(res.data.summary);
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleRunClassification = async (algo = clfAlgo, mode = clfMode) => {
     setLoading(true);
@@ -116,14 +187,6 @@ export default function ModelLab({ mlState }) {
     }
   };
 
-  useEffect(() => {
-    if (activeSubTab === 'classification') handleRunClassification();
-    if (activeSubTab === 'regression') handleRunRegression();
-    if (activeSubTab === 'fairness') handleRunFairness();
-    if (activeSubTab === 'clustering') handleRunClustering();
-    if (activeSubTab === 'cv') handleRunCV();
-  }, [mlState?.active_dataset_id, mlState?.target_col, mlState?.is_cleaned]);
-
   // Dynamic regression axis bounds
   const regPts = regData?.scatter_points || [];
   const minActual = regPts.length ? Math.min(...regPts.map(p => Math.min(p.actual, p.predicted))) : 0;
@@ -132,23 +195,35 @@ export default function ModelLab({ mlState }) {
   return (
     <div className="space-y-5">
       <div className="sa-card p-5 space-y-4">
-        <div>
-          <h2 className="text-base font-extrabold text-[#1D2433] flex items-center gap-2">
-            <FlaskConical className="w-5 h-5 text-[#5267F2]" />
-            ML Training & Evaluation Lab ({activeDataset} · Target: {targetCol})
-          </h2>
-          <p className="text-xs text-[#8A94A6] mt-0.5">
-            Scikit-Learn training & testing on currently active dataset
-          </p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-extrabold text-[#1D2433] flex items-center gap-2">
+              <FlaskConical className="w-5 h-5 text-[#5267F2]" />
+              Model Training ({activeDataset} · Target: {targetCol})
+            </h2>
+            <p className="text-xs text-[#8A94A6] mt-0.5">
+              Select a dataset manually or randomly, train live, and store bundles in <code>Trained_Models/</code>
+            </p>
+          </div>
+          <span
+            className={`px-3 py-1 rounded-full text-[11px] font-bold ${
+              mlState?.is_trained || liveSummary
+                ? 'bg-[#EAF8F1] text-[#289E68] border border-[#CAEDDC]'
+                : 'bg-[#F4F6FA] text-[#64748B] border border-[#E5EAF3]'
+            }`}
+          >
+            {mlState?.is_trained || liveSummary ? 'Saved in Trained_Models/' : 'Untrained Dataset'}
+          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#EDF1F7]">
           {[
-            { id: 'classification', label: '1. Classification & ROC', icon: CheckCircle2, run: () => handleRunClassification() },
-            { id: 'regression', label: '2. Linear Regression', icon: TrendingUp, run: () => handleRunRegression() },
-            { id: 'fairness', label: '3. Subgroup Fairness Audit', icon: Scale, run: () => handleRunFairness() },
-            { id: 'clustering', label: '4. Clustering', icon: Network, run: () => handleRunClustering() },
-            { id: 'cv', label: '5. Ensemble & 5-Fold CV', icon: ShieldCheck, run: () => handleRunCV() }
+            { id: 'live', label: 'Live Trainer & Random', icon: Shuffle, run: () => {} },
+            { id: 'classification', label: '1. Classification & ROC', icon: CheckCircle2, run: () => !classData && handleRunClassification() },
+            { id: 'regression', label: '2. Linear Regression', icon: TrendingUp, run: () => !regData && handleRunRegression() },
+            { id: 'fairness', label: '3. Subgroup Fairness', icon: Scale, run: () => !fairnessData && handleRunFairness() },
+            { id: 'clustering', label: '4. Clustering', icon: Network, run: () => !clusterData && handleRunClustering() },
+            { id: 'cv', label: '5. Ensemble 5-Fold CV', icon: ShieldCheck, run: () => !cvData && handleRunCV() }
           ].map((tab) => {
             const Icon = tab.icon;
             const isActive = activeSubTab === tab.id;
@@ -172,7 +247,147 @@ export default function ModelLab({ mlState }) {
 
       {loading && (
         <div className="sa-card p-10 text-center text-xs font-semibold text-[#5267F2]">
-          Training models on {activeDataset}...
+          Training live models on {activeDataset}...
+        </div>
+      )}
+
+      {/* 0. LIVE TRAINER & RANDOM RUNNER */}
+      {!loading && activeSubTab === 'live' && (
+        <div className="space-y-5">
+          <div className="sa-card p-5 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <select
+                value={liveAlgo}
+                onChange={(e) => setLiveAlgo(e.target.value)}
+                className="px-3 py-2 rounded-xl bg-[#F7F9FC] border border-[#E5EAF3] font-bold text-[#1D2433]"
+              >
+                <option value="logistic_regression">Logistic Regression</option>
+                <option value="decision_tree">Decision Tree</option>
+                <option value="svm">SVM (RBF)</option>
+                <option value="random_forest">Random Forest</option>
+              </select>
+
+              <button
+                type="button"
+                onClick={handleLiveTrainNow}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#5267F2] hover:bg-[#4356E0] text-white font-bold shadow-sm"
+              >
+                <Play className="w-3.5 h-3.5" />
+                Live Train Active Dataset & Save
+              </button>
+
+              {liveSummary && (
+                <button
+                  type="button"
+                  onClick={handleRunSavedRefresh}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#F4F6FA] hover:bg-[#E5EAF3] text-[#1D2433] border border-[#E5EAF3] font-bold"
+                >
+                  <HardDrive className="w-3.5 h-3.5 text-[#49C98E]" />
+                  Run Saved Model
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleRandomDatasetAndRun(false)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#EEF0FE] hover:bg-[#DFE4FD] text-[#5267F2] font-bold"
+              >
+                <Shuffle className="w-3.5 h-3.5" />
+                Select Random Dataset
+              </button>
+              <button
+                type="button"
+                onClick={() => handleRandomDatasetAndRun(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#49C98E] hover:bg-[#3BB57C] text-white font-bold shadow-sm"
+              >
+                <Shuffle className="w-3.5 h-3.5" />
+                Random + Live Train & Run
+              </button>
+            </div>
+          </div>
+
+          {liveSummary ? (
+            <div className="space-y-5">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="pastel-kpi-lavender rounded-2xl p-4">
+                  <p className="text-[11px] font-semibold text-[#525E75]">Test Accuracy ({liveSummary.algorithm})</p>
+                  <p className="text-2xl font-extrabold text-[#1D2433] mt-1 tabular-nums">
+                    {((liveSummary.classification_metrics?.accuracy || 0) * 100).toFixed(1)}%
+                  </p>
+                </div>
+                <div className="pastel-kpi-mint rounded-2xl p-4">
+                  <p className="text-[11px] font-semibold text-[#525E75]">Fail Class Recall</p>
+                  <p className="text-2xl font-extrabold text-[#1D2433] mt-1 tabular-nums">
+                    {((liveSummary.classification_metrics?.recall_fail || 0) * 100).toFixed(1)}%
+                  </p>
+                </div>
+                <div className="pastel-kpi-coral rounded-2xl p-4">
+                  <p className="text-[11px] font-semibold text-[#525E75]">ROC-AUC</p>
+                  <p className="text-2xl font-extrabold text-[#1D2433] mt-1 tabular-nums">
+                    {(liveSummary.classification_metrics?.roc_auc || 0).toFixed(3)}
+                  </p>
+                </div>
+                <div className="sa-card p-4">
+                  <p className="text-[11px] font-semibold text-[#525E75]">Regression R²</p>
+                  <p className="text-2xl font-extrabold text-[#5267F2] mt-1 tabular-nums">
+                    {liveSummary.regression_metrics ? liveSummary.regression_metrics.test_r2 : 'Categorical'}
+                  </p>
+                </div>
+              </div>
+
+              {Array.isArray(liveSummary.sample_predictions) && liveSummary.sample_predictions.length > 0 && (
+                <div className="sa-card p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-[#1D2433]">
+                      Live Model Output ({liveSummary.dataset_name} · Saved in Trained_Models/)
+                    </h3>
+                    <span className="text-[11px] font-mono text-[#64748B] truncate max-w-[360px]">
+                      {liveSummary.folder}
+                    </span>
+                  </div>
+                  <div className="rounded-xl overflow-hidden border border-[#F5E1DC]">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-[#FCEEEB] text-[#1D2433] font-bold">
+                        <tr>
+                          <th className="py-2.5 px-3">Record</th>
+                          <th className="py-2.5 px-3 text-center">Actual ({liveSummary.target_col})</th>
+                          <th className="py-2.5 px-3 text-center">Predicted Value</th>
+                          <th className="py-2.5 px-3 text-center">Class Output</th>
+                          <th className="py-2.5 px-3 text-center">Fail Risk</th>
+                          <th className="py-2.5 px-3 text-right">Match</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#F1F4F9] text-[#525E75] bg-white">
+                        {liveSummary.sample_predictions.map((row, idx) => (
+                          <tr key={idx} className="hover:bg-[#F7F9FC]">
+                            <td className="py-2.5 px-3 font-bold text-[#1D2433]">{row.record_ref}</td>
+                            <td className="py-2.5 px-3 text-center tabular-nums">{String(row.actual_target)}</td>
+                            <td className="py-2.5 px-3 text-center font-bold text-[#5267F2] tabular-nums">{String(row.predicted_value)}</td>
+                            <td className="py-2.5 px-3 text-center font-semibold">{row.predicted_outcome}</td>
+                            <td className="py-2.5 px-3 text-center tabular-nums">{Math.round((row.fail_probability || 0) * 100)}%</td>
+                            <td className={`py-2.5 px-3 text-right font-bold ${row.match ? 'text-[#289E68]' : 'text-[#D95344]'}`}>
+                              {row.match ? 'Match' : 'Miss'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="sa-card p-8 text-center space-y-2">
+              <p className="text-sm font-bold text-[#1D2433]">
+                Dataset "{activeDataset}" is currently Untrained
+              </p>
+              <p className="text-xs text-[#8A94A6]">
+                Click <strong>Live Train Active Dataset & Save</strong> or <strong>Random + Live Train & Run</strong> to train live and store the model into <code>Trained_Models/</code>.
+              </p>
+            </div>
+          )}
         </div>
       )}
 
@@ -282,13 +497,14 @@ export default function ModelLab({ mlState }) {
               )}
             </div>
 
-            <div className="sa-card p-5 space-y-3">
+            <div ref={rocRef} className="sa-card p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-bold text-[#1D2433]">ROC Curves</h3>
                 <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold">
                   <span className="text-[#5267F2]">● Logistic</span>
                   <span className="text-[#49C98E]">● Tree</span>
                   <span className="text-[#EE786A]">● SVM</span>
+                  <ChartExportButtons targetRef={rocRef} filenameBase={`roc_curves_${activeDataset}`} />
                 </div>
               </div>
               <svg viewBox="0 0 320 220" className="w-full h-56 overflow-visible">
@@ -352,8 +568,11 @@ export default function ModelLab({ mlState }) {
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <div className="sa-card p-5 space-y-3">
-              <h3 className="text-sm font-bold text-[#1D2433]">Actual Vs Predicted ({targetCol})</h3>
+            <div ref={regScatterRef} className="sa-card p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-[#1D2433]">Actual Vs Predicted ({targetCol})</h3>
+                <ChartExportButtons targetRef={regScatterRef} filenameBase={`actual_vs_predicted_${targetCol}`} />
+              </div>
               <svg viewBox="0 0 320 220" className="w-full h-56 overflow-visible">
                 <rect x="35" y="10" width="270" height="180" fill="#FAFBFD" stroke="#E5EAF3" />
                 <line x1="35" y1="190" x2="305" y2="10" stroke="#EE786A" strokeWidth="1.5" strokeDasharray="4 4" />
@@ -504,8 +723,11 @@ export default function ModelLab({ mlState }) {
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <div className="sa-card p-5 space-y-3">
-              <h3 className="text-sm font-bold text-[#1D2433]">2D PCA Cluster Projection</h3>
+            <div ref={pcaRef} className="sa-card p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-[#1D2433]">2D PCA Cluster Projection</h3>
+                <ChartExportButtons targetRef={pcaRef} filenameBase={`pca_clusters_${activeDataset}`} />
+              </div>
               <svg viewBox="0 0 320 220" className="w-full h-56 overflow-visible">
                 <rect x="30" y="10" width="280" height="185" fill="#FAFBFD" stroke="#E5EAF3" />
                 {(clusterData.pca_points || []).map((pt, i) => {

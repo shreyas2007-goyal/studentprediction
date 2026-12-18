@@ -65,8 +65,11 @@ const userSchema = new mongoose.Schema({
   email: { type: String, required: true, unique: true },
   name: { type: String, required: true },
   role: { type: String, enum: ['student', 'faculty', 'admin'], default: 'student' },
-  department: { type: String, default: 'Computer Science & Engineering' },
-  passwordHash: { type: String, required: true },
+  department: { type: String, default: 'Analytics' },
+  authProvider: { type: String, enum: ['local', 'google'], default: 'local' },
+  googleId: { type: String, default: null },
+  avatar: { type: String, default: null },
+  passwordHash: { type: String, default: '' },
   createdAt: { type: Date, default: Date.now }
 });
 

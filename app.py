@@ -3,21 +3,30 @@ Master FastAPI Application for Student Performance & Dataset Analytics Workbench
 Supports multi-format dataset ingestion (.csv, .txt, .xlsx, .docx), dynamic cleaning,
 and end-to-end scikit-learn regression, classification, fairness, clustering & inference.
 """
+import contextvars
 import io
 import json
 import base64
+import random
+import re
+import uuid
 from pathlib import Path
 from typing import Dict, Any, Optional, List
 
 from fastapi import FastAPI, Request, UploadFile, File, Form, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
+try:
+    from fastapi.staticfiles import StaticFiles
+    from fastapi.templating import Jinja2Templates
+except ImportError:
+    StaticFiles = None
+    Jinja2Templates = None
 import pandas as pd
 import numpy as np
 import uvicorn
 
 import config
+from modules import dataset_manager, model_store
 from modules.data_loader import (
     load_dataset,
     get_dataset_metadata,
@@ -30,9 +39,17 @@ from modules.dataset_manager import (
     update_registered_dataset,
     delete_registered_dataset,
     list_all_datasets,
+    list_kaggle_datasets,
     load_registered_dataset,
     prepare_modeling_dataframe,
     get_dynamic_input_schema,
+)
+from modules.chart_generator import generate_chart_image
+from modules.model_store import (
+    save_live_trained_model,
+    load_saved_model,
+    list_saved_models,
+    delete_saved_model,
 )
 from modules.data_cleaning import (
     detect_outliers_iqr,
@@ -98,40 +115,257 @@ from utils.visualizations import (
 from utils.helpers import df_to_csv_bytes
 
 app = FastAPI(
-    title=config.PROJECT_TITLE,
-    description="Multi-Dataset Machine Learning & Early Warning Analytics Server",
+    title="Student Performance & Dataset Analytics API",
+    description="Multi-Dataset Machine Learning & Student Performance Analytics Server",
     version=config.PROJECT_VERSION,
 )
 
 TEMPLATES_DIR = config.BASE_DIR / "templates"
 STATIC_DIR = config.BASE_DIR / "static"
-TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
-STATIC_DIR.mkdir(parents=True, exist_ok=True)
+if not config.IS_SERVERLESS:
+    TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
+    STATIC_DIR.mkdir(parents=True, exist_ok=True)
+    if StaticFiles and STATIC_DIR.exists():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+templates = Jinja2Templates(directory=str(TEMPLATES_DIR)) if (Jinja2Templates and TEMPLATES_DIR.exists()) else None
 
-templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
-app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+# Per-Visitor Isolated Workspaces
+_CURRENT_WS_ID: contextvars.ContextVar[str] = contextvars.ContextVar("app_ws_id", default="default")
+_WORKSPACES: Dict[str, Dict[str, Any]] = {}
 
-# Active Workspace State
-STATE: Dict[str, Any] = {
-    "active_dataset_id": "Mathematics",
-    "active_dataset_name": "Mathematics",
-    "is_builtin": True,
-    "active_df": None,
-    "raw_df": None,
-    "target_col": "G3",
-    "target_type": "numeric",
-    "cutoff": 10.0,
-    "positive_label": ">= 10",
-    "excluded_cols": ["G1", "G2"],
-    "is_cleaned": False,
-    "cleaning_summary": None,
-    "active_single_clf": None,
-    "active_mlr_bundle": None,
-    "rf_bundle": None,
-    "all_classifiers_res": None,
-    "kmeans_profiles": None,
-    "last_prediction": None,
-}
+
+def _new_workspace_dict() -> Dict[str, Any]:
+    return {
+        "active_dataset_id": "Mathematics",
+        "active_dataset_name": "Mathematics",
+        "filename": "student-mat.csv",
+        "file_type": "csv",
+        "dataset_version": "preset:Mathematics",
+        "is_builtin": True,
+        "active_df": None,
+        "raw_df": None,
+        "target_col": "G3",
+        "target_type": "numeric",
+        "cutoff": 10.0,
+        "positive_label": ">= 10",
+        "excluded_cols": ["G1", "G2"],
+        "is_cleaned": False,
+        "cleaning_summary": None,
+        "active_single_clf": None,
+        "active_mlr_bundle": None,
+        "rf_bundle": None,
+        "all_classifiers_res": None,
+        "kmeans_profiles": None,
+        "last_prediction": None,
+    }
+
+
+def _get_ws_dict() -> Dict[str, Any]:
+    ws_id = _CURRENT_WS_ID.get() or "default"
+    if ws_id not in _WORKSPACES:
+        if len(_WORKSPACES) > 100:
+            oldest_key = next(iter(_WORKSPACES))
+            if oldest_key != "default":
+                _WORKSPACES.pop(oldest_key, None)
+        _WORKSPACES[ws_id] = _new_workspace_dict()
+    return _WORKSPACES[ws_id]
+
+
+class _WorkspaceProxy:
+    """Routes all STATE[...] reads and writes cleanly to the current visitor's isolated workspace."""
+    def __getitem__(self, key: str) -> Any:
+        return _get_ws_dict()[key]
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        _get_ws_dict()[key] = value
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return _get_ws_dict().get(key, default)
+
+    def __contains__(self, key: str) -> bool:
+        return key in _get_ws_dict()
+
+
+STATE: Any = _WorkspaceProxy()
+
+
+def _activate_preset_sync(choice: str) -> bool:
+    if choice in ["Mathematics", "Portuguese"]:
+        df, err = load_dataset(choice)
+        if err or df is None:
+            return False
+        STATE["active_dataset_id"] = choice
+        STATE["active_dataset_name"] = choice
+        STATE["filename"] = "student-mat.csv" if choice == "Mathematics" else "student-por.csv"
+        STATE["file_type"] = "csv"
+        STATE["dataset_version"] = f"preset:{choice}"
+        STATE["is_builtin"] = True
+        STATE["active_df"] = df
+        STATE["raw_df"] = df.copy()
+        STATE["target_col"] = "G3"
+        STATE["target_type"] = "numeric"
+        STATE["cutoff"] = 10.0
+        STATE["positive_label"] = ">= 10"
+        STATE["excluded_cols"] = ["G1", "G2"]
+        STATE["is_cleaned"] = False
+        _reset_model_caches()
+        return True
+
+    df, meta, err = load_registered_dataset(choice)
+    if err or df is None or meta is None:
+        return False
+    STATE["active_dataset_id"] = meta["id"]
+    STATE["active_dataset_name"] = meta["name"]
+    STATE["filename"] = meta.get("filename", f"{meta['id']}.csv")
+    STATE["file_type"] = meta.get("file_type", "csv")
+    STATE["dataset_version"] = meta.get("version") or (f"preset:{choice}" if choice.startswith("kaggle_") else f"custom:{choice}")
+    STATE["is_builtin"] = False
+    STATE["active_df"] = df
+    STATE["raw_df"] = df.copy()
+    STATE["target_col"] = meta.get("target_col", list(df.columns)[-1])
+    STATE["target_type"] = meta.get("target_type", "numeric")
+    STATE["cutoff"] = float(meta.get("cutoff", 0.5))
+    STATE["positive_label"] = meta.get("positive_label")
+    STATE["excluded_cols"] = meta.get("excluded_cols", [])
+    STATE["is_cleaned"] = bool(meta.get("is_cleaned", False))
+    _reset_model_caches()
+    saved = load_saved_model(STATE["active_dataset_id"])
+    if saved:
+        STATE["active_single_clf"] = saved.get("clf_bundle")
+        STATE["active_mlr_bundle"] = saved.get("reg_bundle")
+    return True
+
+
+def _build_workspace_snapshot() -> Optional[Dict[str, Any]]:
+    df = get_current_df()
+    csv_buf = df.to_csv(index=False)
+    if len(csv_buf.encode("utf-8")) > 3_500_000:
+        return None
+    return {
+        "dataset_id": STATE["active_dataset_id"],
+        "name": STATE["active_dataset_name"],
+        "filename": STATE.get("filename") or f"{STATE['active_dataset_id']}.csv",
+        "file_type": STATE.get("file_type") or "csv",
+        "is_builtin": STATE["is_builtin"],
+        "target_col": STATE["target_col"],
+        "target_type": STATE["target_type"],
+        "cutoff": float(STATE["cutoff"]),
+        "positive_label": STATE["positive_label"],
+        "excluded_cols": STATE["excluded_cols"],
+        "is_cleaned": bool(STATE["is_cleaned"]),
+        "version": STATE.get("dataset_version") or "v1",
+        "csv_text": csv_buf,
+    }
+
+
+@app.middleware("http")
+async def workspace_isolation_middleware(request: Request, call_next):
+    raw_ws = (
+        request.headers.get("X-Workspace-Id")
+        or request.query_params.get("workspace_id")
+        or "default"
+    )
+    ws_id = re.sub(r"[^A-Za-z0-9_-]", "", str(raw_ws))[:48] or "default"
+    t1 = _CURRENT_WS_ID.set(ws_id)
+    t2 = dataset_manager.CURRENT_WS_ID.set(ws_id)
+    t3 = model_store.CURRENT_MODEL_WS_ID.set(ws_id)
+    try:
+        path = request.url.path
+        skip_sync_paths = {
+            "/api/workspace/sync",
+            "/api/dataset/upload",
+            "/api/dataset/switch",
+            "/api/dataset/random",
+            "/api/dataset/list",
+            "/api/health",
+        }
+        req_ds_id = request.headers.get("X-Dataset-Id")
+        req_ds_ver = request.headers.get("X-Dataset-Version")
+
+        if (
+            req_ds_id
+            and path.startswith("/api/")
+            and not path.startswith("/api/auth/")
+            and path not in skip_sync_paths
+        ):
+            cur_id = STATE["active_dataset_id"]
+            cur_ver = STATE.get("dataset_version")
+            needs_ds = (cur_id != req_ds_id) or (STATE["active_df"] is None)
+            needs_ver = bool(req_ds_ver and cur_ver != req_ds_ver)
+            if needs_ds or needs_ver:
+                is_preset_ver = not req_ds_ver or req_ds_ver.startswith("preset:")
+                loaded_ok = False
+                if STATE["active_df"] is None or cur_id != req_ds_id:
+                    if is_preset_ver and (req_ds_id in ("Mathematics", "Portuguese") or req_ds_id.startswith("kaggle_")):
+                        loaded_ok = _activate_preset_sync(req_ds_id)
+                    else:
+                        loaded_ok = _activate_preset_sync(req_ds_id)
+                if not loaded_ok or (req_ds_ver and STATE.get("dataset_version") != req_ds_ver):
+                    return JSONResponse(
+                        status_code=409,
+                        content={
+                            "status": "error",
+                            "code": "WORKSPACE_SYNC_REQUIRED",
+                            "dataset_id": req_ds_id,
+                            "message": "Workspace dataset synchronization required.",
+                        },
+                    )
+        return await call_next(request)
+    finally:
+        model_store.CURRENT_MODEL_WS_ID.reset(t3)
+        dataset_manager.CURRENT_WS_ID.reset(t2)
+        _CURRENT_WS_ID.reset(t1)
+
+
+@app.post("/api/workspace/sync")
+async def sync_workspace_dataset(payload: Dict[str, Any]):
+    """Restores a visitor's uploaded or cleaned dataset seamlessly onto a cold serverless container."""
+    csv_text = payload.get("csv_text")
+    ds_id = payload.get("dataset_id")
+    if not ds_id:
+        return JSONResponse(status_code=400, content={"status": "error", "message": "dataset_id is required."})
+
+    if not csv_text:
+        if _activate_preset_sync(ds_id):
+            return {"status": "success", "active_dataset_id": STATE["active_dataset_id"], "version": STATE.get("dataset_version")}
+        return JSONResponse(status_code=404, content={"status": "error", "message": "csv_text missing for custom sync."})
+
+    df, _ = parse_uploaded_file(payload.get("filename") or "dataset.csv", csv_text.encode("utf-8"))
+    is_preset_id = ds_id in ("Mathematics", "Portuguese") or ds_id.startswith("kaggle_")
+    if not is_preset_id:
+        entry = register_uploaded_dataset(
+            name=payload.get("name") or ds_id,
+            filename=payload.get("filename") or f"{ds_id}.csv",
+            df=df,
+            file_type=payload.get("file_type") or "csv",
+            ds_id=ds_id,
+            override_cfg=payload,
+        )
+    else:
+        entry = payload
+
+    STATE["active_dataset_id"] = ds_id
+    STATE["active_dataset_name"] = entry.get("name") or payload.get("name") or ds_id
+    STATE["filename"] = payload.get("filename") or f"{ds_id}.csv"
+    STATE["file_type"] = payload.get("file_type") or "csv"
+    STATE["is_builtin"] = ds_id in ("Mathematics", "Portuguese")
+    STATE["active_df"] = df
+    STATE["raw_df"] = df.copy()
+    STATE["target_col"] = payload.get("target_col") or entry.get("target_col") or list(df.columns)[-1]
+    STATE["target_type"] = payload.get("target_type") or entry.get("target_type") or "numeric"
+    STATE["cutoff"] = float(payload.get("cutoff", entry.get("cutoff", 0.5)))
+    STATE["positive_label"] = payload.get("positive_label") or entry.get("positive_label")
+    STATE["excluded_cols"] = payload.get("excluded_cols") if payload.get("excluded_cols") is not None else entry.get("excluded_cols", [])
+    STATE["is_cleaned"] = bool(payload.get("is_cleaned", False))
+    STATE["dataset_version"] = payload.get("version") or f"custom:{uuid.uuid4().hex[:8]}"
+    _reset_model_caches()
+    return {
+        "status": "success",
+        "active_dataset_id": STATE["active_dataset_id"],
+        "dataset_version": STATE["dataset_version"],
+        "version": STATE["dataset_version"],
+        "rows": len(df),
+    }
 
 
 def _reset_model_caches() -> None:
@@ -140,13 +374,16 @@ def _reset_model_caches() -> None:
 
 
 def get_current_df() -> pd.DataFrame:
-    """Retrieves the active dataframe or loads Mathematics cohort by default."""
+    """Retrieves the visitor workspace dataframe; defaults cleanly to Mathematics."""
     if STATE["active_df"] is None:
         df, _ = load_dataset("Mathematics")
         STATE["active_df"] = df
         STATE["raw_df"] = df.copy()
         STATE["active_dataset_id"] = "Mathematics"
         STATE["active_dataset_name"] = "Mathematics"
+        STATE["filename"] = "student-mat.csv"
+        STATE["file_type"] = "csv"
+        STATE["dataset_version"] = "preset:Mathematics"
         STATE["is_builtin"] = True
         STATE["target_col"] = "G3"
         STATE["target_type"] = "numeric"
@@ -219,11 +456,19 @@ async def get_state():
     numeric_cols = [c for c in df.select_dtypes(include=["number"]).columns if c not in {"passed", "_ml_target_binary", "_ml_target_reg"}]
     cat_cols = [c for c in df.select_dtypes(exclude=["number"]).columns]
 
+    saved_bundle = load_saved_model(STATE["active_dataset_id"])
+
     return {
         "active_dataset_id": STATE["active_dataset_id"],
         "active_dataset_name": STATE["active_dataset_name"],
+        "dataset_version": STATE.get("dataset_version") or "preset:Mathematics",
         "is_builtin": STATE["is_builtin"],
+        "is_kaggle": str(STATE["active_dataset_id"]).startswith("kaggle_"),
         "is_cleaned": STATE["is_cleaned"],
+        "is_trained": saved_bundle is not None or STATE["active_single_clf"] is not None,
+        "saved_model_info": saved_bundle["summary"] if saved_bundle else None,
+        "kaggle_dir": str(config.KAGGLE_DATA_DIR),
+        "trained_models_dir": str(config.TRAINED_MODELS_DIR),
         "target_col": target_col,
         "target_type": STATE["target_type"],
         "cutoff": STATE["cutoff"],
@@ -255,52 +500,234 @@ async def get_datasets_catalog():
     get_current_df()
     return {
         "active_dataset_id": STATE["active_dataset_id"],
+        "kaggle_dir": str(config.KAGGLE_DATA_DIR),
+        "trained_models_dir": str(config.TRAINED_MODELS_DIR),
         "datasets": list_all_datasets(),
+        "saved_models": list_saved_models(),
     }
 
 
 @app.post("/api/dataset/switch")
 async def switch_dataset(payload: Dict[str, Any]):
     choice = payload.get("dataset_id") or payload.get("dataset_name") or "Mathematics"
+    if not _activate_preset_sync(choice):
+        raise HTTPException(status_code=404 if choice not in ["Mathematics", "Portuguese"] else 400, detail=f"Dataset '{choice}' not found.")
 
-    if choice in ["Mathematics", "Portuguese"]:
-        df, err = load_dataset(choice)
-        if err:
-            raise HTTPException(status_code=400, detail=err)
-        STATE["active_dataset_id"] = choice
-        STATE["active_dataset_name"] = choice
-        STATE["is_builtin"] = True
-        STATE["active_df"] = df
-        STATE["raw_df"] = df.copy()
-        STATE["target_col"] = "G3"
-        STATE["target_type"] = "numeric"
-        STATE["cutoff"] = 10.0
-        STATE["positive_label"] = ">= 10"
-        STATE["excluded_cols"] = ["G1", "G2"]
-        STATE["is_cleaned"] = False
-    else:
-        df, meta, err = load_registered_dataset(choice)
-        if err or df is None:
-            raise HTTPException(status_code=404, detail=err or "Dataset not found")
-        STATE["active_dataset_id"] = meta["id"]
-        STATE["active_dataset_name"] = meta["name"]
-        STATE["is_builtin"] = False
-        STATE["active_df"] = df
-        STATE["raw_df"] = df.copy()
-        STATE["target_col"] = meta.get("target_col", list(df.columns)[-1])
-        STATE["target_type"] = meta.get("target_type", "numeric")
-        STATE["cutoff"] = float(meta.get("cutoff", 0.5))
-        STATE["positive_label"] = meta.get("positive_label")
-        STATE["excluded_cols"] = meta.get("excluded_cols", [])
-        STATE["is_cleaned"] = bool(meta.get("is_cleaned", False))
-
-    _reset_model_caches()
+    saved = load_saved_model(STATE["active_dataset_id"])
     return {
         "status": "success",
         "active_dataset_id": STATE["active_dataset_id"],
         "active_dataset_name": STATE["active_dataset_name"],
+        "dataset_version": STATE.get("dataset_version"),
         "total_rows": len(STATE["active_df"]),
+        "is_trained": saved is not None,
     }
+
+
+def _evaluate_sample_predictions(
+    work_df: pd.DataFrame,
+    valid_features: List[str],
+    reg_target: str,
+    clf_target: str,
+    clf_bundle: Dict[str, Any],
+    reg_bundle: Optional[Dict[str, Any]],
+    sample_n: int = 8,
+) -> List[Dict[str, Any]]:
+    """Runs live inference on sampled rows from the dataset to verify actual vs predicted outputs."""
+    if len(work_df) == 0:
+        return []
+    sample_rows = work_df.sample(n=min(sample_n, len(work_df)), random_state=random.randint(1, 9999))
+    target_col = STATE["target_col"] if STATE["target_col"] in work_df.columns else reg_target
+    out: List[Dict[str, Any]] = []
+
+    X_clf = clf_bundle["preprocessor"].transform(sample_rows[clf_bundle["features"]])
+    clf_preds = clf_bundle["model"].predict(X_clf)
+    clf_probs = clf_bundle["model"].predict_proba(X_clf) if hasattr(clf_bundle["model"], "predict_proba") else None
+
+    reg_preds = None
+    if reg_bundle is not None:
+        X_reg = reg_bundle["preprocessor"].transform(sample_rows[reg_bundle["features"]])
+        reg_preds = reg_bundle["model"].predict(X_reg)
+
+    for i, (orig_idx, row) in enumerate(sample_rows.iterrows()):
+        pred_cls = int(clf_preds[i])
+        fail_p = round(float(clf_probs[i][0]), 3) if clf_probs is not None else (0.15 if pred_cls == 1 else 0.85)
+        actual_val = row.get(target_col, "--")
+        if hasattr(actual_val, "item"):
+            actual_val = actual_val.item()
+        actual_cls = int(row[clf_target])
+        pred_num = round(float(reg_preds[i]), 2) if reg_preds is not None else None
+        if pred_num is not None and target_col == "G3":
+            pred_num = round(float(np.clip(pred_num, 0.0, 20.0)), 2)
+
+        row_ref = (
+            row.get("Student_ID")
+            or row.get("StudentID")
+            or row.get("student_id")
+            or row.get("Student_Name")
+            or f"Row #{orig_idx + 1}"
+        )
+        risk = "High Risk" if fail_p >= config.RISK_THRESHOLD_HIGH else ("Moderate Risk" if fail_p >= config.RISK_THRESHOLD_MODERATE else "Low Risk")
+        out.append({
+            "record_ref": str(row_ref),
+            "actual_target": actual_val,
+            "predicted_value": pred_num if pred_num is not None else ("Pass" if pred_cls == 1 else "Fail"),
+            "actual_outcome": "Pass" if actual_cls == 1 else "Fail",
+            "predicted_outcome": "Pass" if pred_cls == 1 else "Fail",
+            "match": actual_cls == pred_cls,
+            "fail_probability": fail_p,
+            "risk_category": risk,
+        })
+    return out
+
+
+@app.post("/api/models/live-train")
+async def live_train_active_dataset(payload: Dict[str, Any] = None):
+    """Live-trains ML pipeline on currently active dataset, saves Joblib models to Trained_Models/, and returns predictions."""
+    payload = payload or {}
+    algorithm = payload.get("algorithm", "logistic_regression")
+    mode = payload.get("mode", "early_warning")
+    df = get_current_df()
+    work_df, valid_features, reg_target, clf_target, reg_supported = _get_modeling_context(mode)
+
+    if len(valid_features) < 1:
+        return JSONResponse(status_code=400, content={"status": "error", "message": "Dataset requires at least 1 predictor feature."})
+
+    # Train classifier
+    if algorithm == "random_forest":
+        clf_res = train_ensemble_random_forest(work_df, valid_features, target=clf_target)
+        clf_res["algorithm"] = "Random Forest"
+    else:
+        clf_res = train_single_classifier(algorithm, work_df, valid_features, target=clf_target, test_size=0.20)
+    STATE["active_single_clf"] = clf_res
+
+    # Train regressor if numeric target has > 2 unique values
+    reg_res = None
+    reg_metrics = None
+    if reg_supported and pd.api.types.is_numeric_dtype(work_df[reg_target]):
+        reg_res = train_multiple_linear_regression(work_df, valid_features, target=reg_target, test_size=0.20)
+        STATE["active_mlr_bundle"] = reg_res
+        reg_metrics = reg_res["metrics"]
+
+    # Sample live predictions
+    sample_preds = _evaluate_sample_predictions(
+        work_df=work_df,
+        valid_features=valid_features,
+        reg_target=reg_target,
+        clf_target=clf_target,
+        clf_bundle=clf_res,
+        reg_bundle=reg_res,
+        sample_n=8,
+    )
+
+    summary_payload = {
+        "algorithm": clf_res.get("algorithm", algorithm),
+        "mode": mode,
+        "rows_trained": int(len(work_df)),
+        "features_used": int(len(valid_features)),
+        "feature_names": valid_features,
+        "classification_metrics": clf_res["metrics"],
+        "regression_metrics": reg_metrics,
+        "sample_predictions": sample_preds,
+    }
+
+    saved_meta = save_live_trained_model(
+        ds_id=STATE["active_dataset_id"],
+        dataset_name=STATE["active_dataset_name"],
+        target_col=STATE["target_col"],
+        cutoff=float(STATE["cutoff"]),
+        clf_bundle=clf_res,
+        reg_bundle=reg_res,
+        summary_payload=summary_payload,
+    )
+
+    return {
+        "status": "success",
+        "saved_folder": saved_meta["folder"],
+        "summary": saved_meta,
+        "saved_models": list_saved_models(),
+    }
+
+
+@app.post("/api/dataset/random")
+async def pick_random_dataset(payload: Dict[str, Any] = None):
+    """Picks a random dataset (from Kaggle_Datasets by default) and optionally live-trains & evaluates on it."""
+    payload = payload or {}
+    scope = payload.get("scope", "kaggle")  # 'kaggle' | 'all'
+    auto_train = bool(payload.get("run_live", False))
+    algorithm = payload.get("algorithm", "logistic_regression")
+
+    all_ds = list_all_datasets()
+    pool = [d for d in all_ds if d.get("is_kaggle")] if scope == "kaggle" else all_ds
+    if not pool:
+        pool = all_ds
+    if len(pool) > 1:
+        filtered = [d for d in pool if d["id"] != STATE["active_dataset_id"]]
+        if filtered:
+            pool = filtered
+
+    chosen = random.choice(pool)
+    await switch_dataset({"dataset_id": chosen["id"]})
+
+    trained_result = None
+    if auto_train:
+        trained_result = await live_train_active_dataset({"algorithm": algorithm, "mode": "early_warning"})
+
+    return {
+        "status": "success",
+        "chosen_dataset": chosen,
+        "active_dataset_id": STATE["active_dataset_id"],
+        "active_dataset_name": STATE["active_dataset_name"],
+        "target_col": STATE["target_col"],
+        "total_rows": len(get_current_df()),
+        "auto_trained": auto_train,
+        "live_result": trained_result,
+    }
+
+
+@app.get("/api/models/saved")
+async def get_saved_models_api():
+    return {
+        "trained_models_dir": str(config.TRAINED_MODELS_DIR),
+        "saved_models": list_saved_models(),
+    }
+
+
+@app.post("/api/models/load")
+async def load_saved_model_api(payload: Dict[str, Any]):
+    ds_id = payload.get("dataset_id") or STATE["active_dataset_id"]
+    if ds_id != STATE["active_dataset_id"]:
+        await switch_dataset({"dataset_id": ds_id})
+    saved = load_saved_model(ds_id)
+    if not saved:
+        return JSONResponse(status_code=404, content={"status": "error", "message": f"No trained model saved for '{ds_id}'."})
+
+    STATE["active_single_clf"] = saved.get("clf_bundle")
+    STATE["active_mlr_bundle"] = saved.get("reg_bundle")
+    work_df, valid_features, reg_target, clf_target, _ = _get_modeling_context(saved["summary"].get("mode", "early_warning"))
+    fresh_samples = _evaluate_sample_predictions(
+        work_df=work_df,
+        valid_features=valid_features,
+        reg_target=reg_target,
+        clf_target=clf_target,
+        clf_bundle=saved["clf_bundle"],
+        reg_bundle=saved.get("reg_bundle"),
+        sample_n=8,
+    )
+    out_summary = {**saved["summary"], "sample_predictions": fresh_samples}
+    return {
+        "status": "success",
+        "loaded_from_disk": True,
+        "summary": out_summary,
+    }
+
+
+@app.delete("/api/models/saved/{dataset_id}")
+async def delete_saved_model_api(dataset_id: str):
+    ok = delete_saved_model(dataset_id)
+    if dataset_id == STATE["active_dataset_id"]:
+        _reset_model_caches()
+    return {"status": "success" if ok else "not_found", "dataset_id": dataset_id}
 
 
 @app.post("/api/dataset/upload")
@@ -327,6 +754,9 @@ async def upload_dataset_multi(
     # Activate immediately
     STATE["active_dataset_id"] = entry["id"]
     STATE["active_dataset_name"] = entry["name"]
+    STATE["filename"] = file.filename or "dataset.csv"
+    STATE["file_type"] = extra_meta.get("file_type", "csv")
+    STATE["dataset_version"] = f"custom:{uuid.uuid4().hex[:8]}"
     STATE["is_builtin"] = False
     STATE["active_df"] = df
     STATE["raw_df"] = df.copy()
@@ -344,6 +774,8 @@ async def upload_dataset_multi(
         "status": "success",
         "message": f"Loaded '{entry['name']}' ({len(df)} rows × {df.shape[1]} columns).",
         "dataset": entry,
+        "dataset_version": STATE["dataset_version"],
+        "workspace_snapshot": _build_workspace_snapshot(),
         "extra_meta": extra_meta,
         "metadata": clean_meta,
         "sample_records": df.head(10).fillna("").to_dict(orient="records"),
@@ -352,8 +784,8 @@ async def upload_dataset_multi(
 
 @app.delete("/api/dataset/{dataset_id}")
 async def remove_uploaded_dataset(dataset_id: str):
-    if dataset_id in ["Mathematics", "Portuguese"]:
-        return JSONResponse(status_code=400, content={"status": "error", "message": "Built-in cohorts cannot be deleted."})
+    if dataset_id in ["Mathematics", "Portuguese"] or dataset_id.startswith("kaggle_"):
+        return JSONResponse(status_code=400, content={"status": "error", "message": "Built-in and Kaggle preset datasets cannot be deleted."})
     ok = delete_registered_dataset(dataset_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Dataset not found")
@@ -388,6 +820,7 @@ async def configure_active_dataset(payload: Dict[str, Any]):
     STATE["cutoff"] = cutoff
     STATE["positive_label"] = positive_label if not is_num else f">= {cutoff}"
     STATE["excluded_cols"] = excluded_cols
+    STATE["dataset_version"] = f"custom:{uuid.uuid4().hex[:8]}"
     _reset_model_caches()
 
     if not STATE["is_builtin"]:
@@ -399,7 +832,9 @@ async def configure_active_dataset(payload: Dict[str, Any]):
             "excluded_cols": excluded_cols,
         })
 
-    return await get_state()
+    st = await get_state()
+    st["workspace_snapshot"] = _build_workspace_snapshot()
+    return st
 
 
 @app.get("/api/dataset/records")
@@ -459,23 +894,45 @@ async def get_dashboard_summary():
     if STATE["is_builtin"] and "G3" in work_df.columns:
         active_stats = build_uci_stats(work_df)
     else:
-        pos = int((work_df[clf_target] == 1).sum())
-        neg = int((work_df[clf_target] == 0).sum())
+        pos_mask = work_df[clf_target] == 1
+        neg_mask = work_df[clf_target] == 0
+        pos = int(pos_mask.sum())
+        neg = int(neg_mask.sum())
         tot = max(1, len(work_df))
-        mean_val = round(float(work_df[reg_target].mean()), 2) if pd.api.types.is_numeric_dtype(work_df[reg_target]) else round(pos / tot * 100, 1)
+        if pd.api.types.is_numeric_dtype(work_df[reg_target]) and reg_supported:
+            mean_val = round(float(work_df[reg_target].mean()), 2)
+            cut = float(STATE["cutoff"])
+            upper = float(work_df[reg_target].quantile(0.70))
+            if upper <= cut:
+                upper = cut + max(1.0, float(work_df[reg_target].std()) * 0.5)
+            strong = int((work_df[reg_target] >= upper).sum())
+            borderline = max(0, pos - strong)
+            strong_thresh = round(upper, 1)
+        else:
+            mean_val = round(pos / tot * 100, 1)
+            strong = pos
+            borderline = 0
+            strong_thresh = None
         active_stats = {
             "total": len(work_df),
-            "low_risk": pos,
-            "moderate_risk": 0,
+            "low_risk": strong,
+            "moderate_risk": borderline,
             "high_risk": neg,
+            "strong_threshold": strong_thresh,
             "mean_g3": mean_val,
             "pass_rate": round((pos / tot) * 100, 1),
             "fail_rate": round((neg / tot) * 100, 1),
         }
 
-    # Build Horizontal Bars (Cohort comparisons if UCI, or Top Categorical Group Breakdown if custom!)
-    cat_cols = [c for c in valid_features if not pd.api.types.is_numeric_dtype(work_df[c])]
-    num_cols = [c for c in valid_features if pd.api.types.is_numeric_dtype(work_df[c])]
+    # Build Horizontal Bars (Cohort comparisons if UCI, or Categorical Group Breakdown for Kaggle/custom!)
+    cat_cols = [
+        c for c in valid_features
+        if not pd.api.types.is_numeric_dtype(work_df[c]) and 2 <= work_df[c].nunique(dropna=True) <= 6
+    ]
+    num_cols = [
+        c for c in valid_features
+        if pd.api.types.is_numeric_dtype(work_df[c]) and work_df[c].nunique(dropna=True) > 1
+    ]
 
     if STATE["is_builtin"] and "studytime" in work_df.columns:
         cohort_bars = [
@@ -511,60 +968,87 @@ async def get_dashboard_summary():
                 })
             period_cols.append({"stage": title, "columns": cols_grp})
     else:
-        # Generic horizontal breakdown across first categorical feature or quantile bands of top numeric feature
-        palette = ["#8273F6", "#5267F2", "#F5A479", "#49C98E"]
+        palette = ["#8273F6", "#5267F2", "#F5A479", "#49C98E", "#38BDF8"]
         cohort_bars = []
-        if cat_cols:
-            grp_col = cat_cols[0]
-            top_vals = work_df[grp_col].value_counts().head(4).index.tolist()
+        upper_cut = active_stats.get("strong_threshold")
+
+        def build_sub_stats(sub_frame: pd.DataFrame):
+            pos = int((sub_frame[clf_target] == 1).sum())
+            neg = int((sub_frame[clf_target] == 0).sum())
+            if upper_cut is not None and pd.api.types.is_numeric_dtype(sub_frame[reg_target]):
+                strong_n = int((sub_frame[reg_target] >= float(upper_cut)).sum())
+                mod_n = max(0, pos - strong_n)
+            else:
+                strong_n = pos
+                mod_n = 0
+            return {
+                "total": len(sub_frame),
+                "low_risk": strong_n,
+                "moderate_risk": mod_n,
+                "high_risk": neg,
+                "mean_g3": round(float(sub_frame[reg_target].mean()), 2) if pd.api.types.is_numeric_dtype(sub_frame[reg_target]) else round(pos / max(1, len(sub_frame)) * 100, 1),
+                "pass_rate": round(pos / max(1, len(sub_frame)) * 100, 1),
+                "fail_rate": round(neg / max(1, len(sub_frame)) * 100, 1),
+            }
+
+        preferred_cat = next((c for c in ["Motivation_Level", "Parental_Involvement", "Access_to_Resources", "test preparation course"] if c in cat_cols), cat_cols[0] if cat_cols else None)
+        if preferred_cat:
+            top_vals = work_df[preferred_cat].value_counts().head(4).index.tolist()
             for idx, val in enumerate(top_vals):
-                sub = work_df[work_df[grp_col] == val]
-                pos = int((sub[clf_target] == 1).sum())
-                neg = int((sub[clf_target] == 0).sum())
+                sub = work_df[work_df[preferred_cat] == val]
                 cohort_bars.append({
-                    "label": f"{grp_col}: {val}",
+                    "label": f"{preferred_cat.replace('_', ' ')}: {val}",
                     "color": palette[idx % len(palette)],
-                    "total": len(sub),
-                    "low_risk": pos,
-                    "moderate_risk": 0,
-                    "high_risk": neg,
-                    "mean_g3": round(float(sub[reg_target].mean()), 2) if pd.api.types.is_numeric_dtype(sub[reg_target]) else round(pos / max(1, len(sub)) * 100, 1),
-                    "pass_rate": round(pos / max(1, len(sub)) * 100, 1),
-                    "fail_rate": round(neg / max(1, len(sub)) * 100, 1),
+                    **build_sub_stats(sub),
                 })
         else:
             cohort_bars.append({"label": STATE["active_dataset_name"], "color": "#8273F6", **active_stats})
 
-        eff_bars = [
-            {
-                "label": cb["label"],
-                "total": cb["total"],
-                "pass_strong": cb["low_risk"],
-                "borderline": cb["moderate_risk"],
-                "at_risk": cb["high_risk"],
-            }
-            for cb in cohort_bars[:3]
-        ]
+        # Second subgroup comparison factor for bottom bar widget
+        second_cat = next((c for c in cat_cols if c != preferred_cat), None)
+        eff_bars = []
+        if second_cat:
+            for idx, val in enumerate(work_df[second_cat].value_counts().head(4).index.tolist()):
+                sub = work_df[work_df[second_cat] == val]
+                st = build_sub_stats(sub)
+                eff_bars.append({
+                    "label": f"{second_cat.replace('_', ' ')}: {val}",
+                    "total": st["total"],
+                    "pass_strong": st["low_risk"],
+                    "borderline": st["moderate_risk"],
+                    "at_risk": st["high_risk"],
+                })
+        else:
+            eff_bars = [
+                {
+                    "label": cb["label"],
+                    "total": cb["total"],
+                    "pass_strong": cb["low_risk"],
+                    "borderline": cb["moderate_risk"],
+                    "at_risk": cb["high_risk"],
+                }
+                for cb in cohort_bars[:3]
+            ]
 
-        # Generic 3-Group Vertical Stacked Columns by top numeric quantiles
+        # Generic 3-Group Vertical Stacked Columns prioritizing key tracking metrics
+        preferred_nums = [c for c in ["Hours_Studied", "Attendance", "Previous_Scores", "Cumulative_GPA", "math score", "reading score", "writing score"] if c in num_cols]
+        cols_to_split = (preferred_nums + [c for c in num_cols if c not in preferred_nums])[:3]
         period_cols = []
-        cols_to_split = num_cols[:3] if num_cols else []
         for nc in cols_to_split:
             try:
                 q_series = pd.qcut(work_df[nc].rank(method="first"), q=3, labels=["Low", "Med", "High"])
                 cols_grp = []
                 for lvl in ["Low", "Med", "High"]:
                     sub = work_df[q_series == lvl]
-                    pos = int((sub[clf_target] == 1).sum())
-                    neg = int((sub[clf_target] == 0).sum())
+                    st = build_sub_stats(sub)
                     cols_grp.append({
                         "group": lvl,
-                        "total": len(sub),
-                        "low_risk": pos,
-                        "moderate_risk": 0,
-                        "high_risk": neg,
+                        "total": st["total"],
+                        "low_risk": st["low_risk"],
+                        "moderate_risk": st["moderate_risk"],
+                        "high_risk": st["high_risk"],
                     })
-                period_cols.append({"stage": nc, "columns": cols_grp})
+                period_cols.append({"stage": nc.replace("_", " "), "columns": cols_grp})
             except Exception:
                 continue
 
@@ -595,9 +1079,17 @@ async def get_dashboard_summary():
             "Low Alcohol": round(max(0.0, 100.0 - float(work_df["Walc"].mean()) / 5.0 * 100), 1),
         }
     else:
-        radar_cols_5 = num_cols[:5] if len(num_cols) >= 3 else (num_cols + [reg_target])[:5]
+        pref_radar = [
+            c for c in [
+                "Hours_Studied", "Attendance", "Previous_Scores", "Cumulative_GPA",
+                "Class_Participation_Score", "Tutoring_Sessions", "Sleep_Hours", "Physical_Activity"
+            ] if c in num_cols
+        ]
+        ordered_nums = pref_radar + [c for c in num_cols if c not in pref_radar]
+        radar_cols_5 = ([target_col] if pd.api.types.is_numeric_dtype(work_df[target_col]) else []) + ordered_nums
+        radar_cols_5 = list(dict.fromkeys(radar_cols_5))[:5]
         benchmark_5axis = {c: safe_norm_col(work_df, c) for c in radar_cols_5}
-        radar_cols_8 = num_cols[:8] if len(num_cols) >= 5 else radar_cols_5
+        radar_cols_8 = list(dict.fromkeys(ordered_nums + [target_col]))[:8]
         benchmark_8axis = {c: safe_norm_col(work_df, c) for c in radar_cols_8}
 
     return {
@@ -666,6 +1158,7 @@ async def run_cleaning_api(payload: Dict[str, Any]):
     if save_as_active:
         STATE["active_df"] = cleaned_df
         STATE["is_cleaned"] = True
+        STATE["dataset_version"] = f"custom:{uuid.uuid4().hex[:8]}"
         _reset_model_caches()
         if not STATE["is_builtin"]:
             update_registered_dataset(STATE["active_dataset_id"], {"is_cleaned": True}, df=cleaned_df)
@@ -681,6 +1174,8 @@ async def run_cleaning_api(payload: Dict[str, Any]):
         "status": "success",
         "dataset_name": STATE["active_dataset_name"],
         "is_cleaned": STATE["is_cleaned"],
+        "dataset_version": STATE.get("dataset_version"),
+        "workspace_snapshot": _build_workspace_snapshot() if save_as_active else None,
         "summary": summary,
         "outliers_iqr": outliers_iqr,
         "outliers_z": outliers_z,
@@ -693,22 +1188,32 @@ async def reset_to_raw():
     if STATE["raw_df"] is not None:
         STATE["active_df"] = STATE["raw_df"].copy()
         STATE["is_cleaned"] = False
+        ds_id = STATE["active_dataset_id"]
+        STATE["dataset_version"] = f"preset:{ds_id}" if (ds_id in ("Mathematics", "Portuguese") or ds_id.startswith("kaggle_")) else f"custom:{uuid.uuid4().hex[:8]}"
         _reset_model_caches()
-    return {"status": "success", "rows": len(get_current_df())}
+    return {
+        "status": "success",
+        "rows": len(get_current_df()),
+        "dataset_version": STATE.get("dataset_version"),
+        "workspace_snapshot": _build_workspace_snapshot(),
+    }
 
 
 # =====================================================================
 # API: EXPLORATORY DATA ANALYSIS (EDA)
 # =====================================================================
 @app.get("/api/eda/overview")
-async def get_eda_overview():
+async def get_eda_overview(x_col: Optional[str] = None, cat_col: Optional[str] = None):
     df = get_current_df()
     work_df, valid_features, reg_target, clf_target, reg_supported = _get_modeling_context("academic_stage")
     target_col = STATE["target_col"] if STATE["target_col"] in work_df.columns else reg_target
 
-    num_cols = [c for c in df.select_dtypes(include=["number"]).columns if c not in {"passed", "_ml_target_binary", "_ml_target_reg"}]
-    stats_df = compute_statistical_summary(df, num_cols)
-    corr_df = compute_correlations_with_target(work_df, reg_target)
+    num_cols = [c for c in df.select_dtypes(include=["number"]).columns if c not in {"passed", "_ml_target_binary", "_ml_target_reg"} and df[c].nunique(dropna=True) > 1]
+    feature_num_cols = [c for c in valid_features if c in num_cols]
+    stats_cols = list(dict.fromkeys(([target_col] if target_col in num_cols else []) + feature_num_cols))
+    stats_df = compute_statistical_summary(df, stats_cols).fillna(0)
+    corr_cols = list(dict.fromkeys(feature_num_cols + ([reg_target] if reg_target in work_df.columns else [])))
+    corr_df = compute_correlations_with_target(work_df[corr_cols], reg_target).fillna(0)
 
     # Target Histogram (discrete ints if UCI G3, binned if general numeric, or value counts if categorical)
     grade_hist = []
@@ -717,7 +1222,7 @@ async def get_eda_overview():
         grade_hist = [{"label": str(g), "grade": int(g), "count": int(c), "status": "Pass" if g >= 10 else "Fail"} for g, c in grade_counts.items()]
     elif pd.api.types.is_numeric_dtype(work_df[target_col]):
         s = work_df[target_col].dropna()
-        counts, edges = np.histogram(s, bins=min(12, max(4, int(s.nunique()))))
+        counts, edges = np.histogram(s, bins=min(14, max(4, int(s.nunique()))))
         cutoff = float(STATE["cutoff"])
         for i, cnt in enumerate(counts):
             mid = (edges[i] + edges[i + 1]) / 2.0
@@ -733,8 +1238,52 @@ async def get_eda_overview():
             is_pos = str(label) == str(STATE["positive_label"])
             grade_hist.append({"label": str(label), "grade": str(label), "count": int(cnt), "status": "Pass" if is_pos else "Fail"})
 
-    heatmap_cols = num_cols[:10]
+    heatmap_cols = stats_cols[:10]
     corr_mat = df[heatmap_cols].corr().fillna(0).round(2).to_dict() if len(heatmap_cols) >= 2 else {}
+
+    # Scatter plot with OLS regression trendline for interactive EDA
+    avail_x = [c for c in valid_features if c in num_cols and c != target_col]
+    if not avail_x:
+        avail_x = [c for c in num_cols if c != target_col]
+    chosen_x = x_col if x_col in avail_x else None
+    if chosen_x is None and not corr_df.empty:
+        top_corr_feat = corr_df.iloc[0]["Feature"]
+        if top_corr_feat in avail_x:
+            chosen_x = top_corr_feat
+    if chosen_x is None and avail_x:
+        chosen_x = avail_x[0]
+
+    scatter_plot = {"x_col": chosen_x, "y_col": target_col, "available_x": avail_x, "points": [], "r": 0.0, "slope": 0.0, "intercept": 0.0}
+    if chosen_x and pd.api.types.is_numeric_dtype(work_df[reg_target]):
+        pair = work_df[[chosen_x, reg_target]].apply(pd.to_numeric, errors="coerce").dropna()
+        if len(pair) > 2:
+            if len(pair) > 350:
+                sample_pair = pair.sample(n=350, random_state=42)
+            else:
+                sample_pair = pair
+            scatter_plot["points"] = [{"x": round(float(r_x), 2), "y": round(float(r_y), 2)} for r_x, r_y in zip(sample_pair[chosen_x], sample_pair[reg_target])]
+            if pair[chosen_x].nunique() > 1:
+                slope, intercept = np.polyfit(pair[chosen_x], pair[reg_target], 1)
+                r_val = float(pair[chosen_x].corr(pair[reg_target]))
+                scatter_plot["slope"] = round(float(slope), 4)
+                scatter_plot["intercept"] = round(float(intercept), 4)
+                scatter_plot["r"] = round(0.0 if np.isnan(r_val) else r_val, 3)
+
+    # Categorical group performance breakdown
+    avail_cats = [c for c in valid_features if not pd.api.types.is_numeric_dtype(work_df[c]) and 2 <= work_df[c].nunique(dropna=True) <= 10]
+    chosen_cat = cat_col if cat_col in avail_cats else (avail_cats[0] if avail_cats else None)
+    cat_breakdown = {"cat_col": chosen_cat, "available_cats": avail_cats, "groups": []}
+    if chosen_cat:
+        for val, grp in work_df.groupby(chosen_cat, observed=True):
+            cnt = len(grp)
+            pass_rate = round(float((grp[clf_target] == 1).mean() * 100), 1)
+            mean_val = round(float(grp[reg_target].mean()), 2) if pd.api.types.is_numeric_dtype(grp[reg_target]) else pass_rate
+            cat_breakdown["groups"].append({
+                "label": str(val),
+                "count": int(cnt),
+                "mean_target": mean_val,
+                "pass_rate": pass_rate,
+            })
 
     return {
         "active_dataset": STATE["active_dataset_name"],
@@ -744,7 +1293,84 @@ async def get_eda_overview():
         "grade_hist": grade_hist,
         "heatmap_cols": heatmap_cols,
         "corr_matrix": corr_mat,
+        "scatter_plot": scatter_plot,
+        "categorical_breakdown": cat_breakdown,
     }
+
+
+# =====================================================================
+# API: VISUAL CHART IMAGE GENERATOR (PNG & JPEG DOWNLOAD)
+# =====================================================================
+@app.post("/api/charts/generate")
+async def generate_chart_image_api(payload: Dict[str, Any] = None):
+    payload = payload or {}
+    df = get_current_df()
+    work_df, valid_features, reg_target, _, _ = _get_modeling_context("academic_stage")
+    target_col = STATE["target_col"] if STATE["target_col"] in work_df.columns else reg_target
+
+    img_res = generate_chart_image(
+        df=work_df,
+        dataset_name=STATE["active_dataset_name"],
+        target_col=target_col,
+        cutoff=float(STATE["cutoff"]),
+        valid_features=valid_features,
+        chart_type=payload.get("chart_type", "tracking_summary"),
+        img_format=payload.get("format", "png"),
+        x_col=payload.get("x_col"),
+        cat_col=payload.get("cat_col"),
+        custom_title=payload.get("custom_title"),
+        record_index=int(payload.get("record_index", 0) or 0),
+    )
+
+    b64_str = base64.b64encode(img_res["bytes"]).decode("utf-8")
+    num_opts = [c for c in valid_features if pd.api.types.is_numeric_dtype(work_df[c]) and work_df[c].nunique(dropna=True) > 1]
+    cat_opts = [c for c in valid_features if not pd.api.types.is_numeric_dtype(work_df[c]) and 1 < work_df[c].nunique(dropna=True) <= 12]
+
+    return {
+        "status": "success",
+        "chart_type": payload.get("chart_type", "tracking_summary"),
+        "format": img_res["format"],
+        "mime_type": img_res["mime_type"],
+        "filename": img_res["filename"],
+        "image_base64": f"data:{img_res['mime_type']};base64,{b64_str}",
+        "x_col": img_res["x_col"],
+        "cat_col": img_res["cat_col"],
+        "available_x": num_opts,
+        "available_cats": cat_opts,
+    }
+
+
+@app.get("/api/charts/download")
+async def download_chart_image_api(
+    chart_type: str = "tracking_summary",
+    format: str = "png",
+    x_col: Optional[str] = None,
+    cat_col: Optional[str] = None,
+    custom_title: Optional[str] = None,
+    record_index: int = 0,
+):
+    df = get_current_df()
+    work_df, valid_features, reg_target, _, _ = _get_modeling_context("academic_stage")
+    target_col = STATE["target_col"] if STATE["target_col"] in work_df.columns else reg_target
+
+    img_res = generate_chart_image(
+        df=work_df,
+        dataset_name=STATE["active_dataset_name"],
+        target_col=target_col,
+        cutoff=float(STATE["cutoff"]),
+        valid_features=valid_features,
+        chart_type=chart_type,
+        img_format=format,
+        x_col=x_col,
+        cat_col=cat_col,
+        custom_title=custom_title,
+        record_index=record_index,
+    )
+    return StreamingResponse(
+        io.BytesIO(img_res["bytes"]),
+        media_type=img_res["mime_type"],
+        headers={"Content-Disposition": f"attachment; filename={img_res['filename']}"},
+    )
 
 
 # =====================================================================
@@ -766,8 +1392,9 @@ async def train_all_on_active_dataset(payload: Dict[str, Any] = None):
     leaderboard = build_model_comparison_table(all_clf).to_dict(orient="records")
 
     # 2. Regression
+    reg_res = None
     reg_metrics = None
-    if pd.api.types.is_numeric_dtype(work_df[reg_target]):
+    if reg_supported and pd.api.types.is_numeric_dtype(work_df[reg_target]):
         reg_res = train_multiple_linear_regression(work_df, valid_features, target=reg_target, test_size=0.20)
         STATE["active_mlr_bundle"] = reg_res
         reg_metrics = reg_res["metrics"]
@@ -777,15 +1404,47 @@ async def train_all_on_active_dataset(payload: Dict[str, Any] = None):
     rf_bundle = train_ensemble_random_forest(work_df, valid_features, target=clf_target)
     STATE["rf_bundle"] = rf_bundle
 
+    sample_preds = _evaluate_sample_predictions(
+        work_df=work_df,
+        valid_features=valid_features,
+        reg_target=reg_target,
+        clf_target=clf_target,
+        clf_bundle=all_clf["logistic_regression"],
+        reg_bundle=reg_res,
+        sample_n=8,
+    )
+
+    saved_meta = save_live_trained_model(
+        ds_id=STATE["active_dataset_id"],
+        dataset_name=STATE["active_dataset_name"],
+        target_col=STATE["target_col"],
+        cutoff=float(STATE["cutoff"]),
+        clf_bundle=all_clf["logistic_regression"],
+        reg_bundle=reg_res,
+        summary_payload={
+            "algorithm": "Logistic Regression + Ensemble",
+            "mode": mode,
+            "rows_trained": int(len(work_df)),
+            "features_used": int(len(valid_features)),
+            "feature_names": valid_features,
+            "classification_metrics": all_clf["logistic_regression"]["metrics"],
+            "regression_metrics": reg_metrics,
+            "cv_summary": cv_summary,
+            "sample_predictions": sample_preds,
+        },
+    )
+
     return {
         "status": "success",
         "dataset_name": STATE["active_dataset_name"],
         "target_col": STATE["target_col"],
         "features_used": len(valid_features),
+        "saved_folder": saved_meta["folder"],
         "classification_metrics": all_clf["logistic_regression"]["metrics"],
         "leaderboard": leaderboard,
         "regression_metrics": reg_metrics,
         "cv_summary": cv_summary,
+        "sample_predictions": sample_preds,
     }
 
 
@@ -930,19 +1589,29 @@ async def run_fairness_audit(payload: Dict[str, Any]):
 @app.post("/api/clustering/run")
 async def run_clustering_api(payload: Dict[str, Any]):
     df = get_current_df()
+    work_df, valid_features, reg_target, _, _ = _get_modeling_context("academic_stage")
     n_clusters = int(payload.get("n_clusters", 3))
     method = payload.get("method", "kmeans")
 
-    X_scaled, _, _ = prepare_clustering_data(df)
+    cluster_feats = [
+        f for f in valid_features
+        if f in df.columns and pd.api.types.is_numeric_dtype(df[f]) and df[f].nunique(dropna=True) > 1
+    ]
+    if STATE["is_builtin"] and "G3" in df.columns:
+        cluster_feats = None
+    elif pd.api.types.is_numeric_dtype(work_df[reg_target]) and STATE["target_col"] in df.columns:
+        cluster_feats = (cluster_feats + [STATE["target_col"]])[:12]
+
+    X_scaled, _, resolved_feats = prepare_clustering_data(df, features=cluster_feats)
     k_diag = compute_optimal_k_metrics(X_scaled, max_k=min(8, max(3, len(X_scaled) - 1)))
 
     if method == "kmeans":
-        c_df, _, prof_df = run_kmeans_clustering(df, n_clusters=n_clusters)
+        c_df, _, prof_df = run_kmeans_clustering(df, n_clusters=n_clusters, features=resolved_feats)
         STATE["kmeans_profiles"] = prof_df
     else:
-        c_df, _, prof_df = run_hierarchical_clustering(df, n_clusters=n_clusters)
+        c_df, _, prof_df = run_hierarchical_clustering(df, n_clusters=n_clusters, features=resolved_feats)
 
-    dendro_bytes = generate_dendrogram_figure(df, sample_size=40)
+    dendro_bytes = generate_dendrogram_figure(df, sample_size=40, features=resolved_feats)
     dendro_b64 = base64.b64encode(dendro_bytes).decode("utf-8")
 
     k_diagnostics = [

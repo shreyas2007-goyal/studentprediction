@@ -1,0 +1,29 @@
+# Local virtual environments and dependencies
+penv/
+venv/
+.venv/
+node_modules/
+client/node_modules/
+server/node_modules/
+client/.vite/
+
+# Local Express server and batch scripts (Vercel uses api/index.py + client/dist)
+server/
+*.bat
+student+performance.zip
+
+# Ephemeral / local runtime artifacts and generated models
+Trained_Models/
+models/
+database/
+reports/
+data/uploaded/
+__pycache__/
+*.pyc
+.pytest_cache/
+tests/
+.git/
+*.md
+!Kaggle_Datasets/README.md
+.env
+.env.*

@@ -5,8 +5,15 @@ Computes local feature contributions, directional risk drivers, and human-readab
 from typing import Dict, Any, List, Tuple
 import numpy as np
 import pandas as pd
-import plotly.express as px
-import plotly.graph_objects as go
+try:
+    import plotly.express as px
+    import plotly.graph_objects as go
+except ImportError:
+    from typing import Any as _Any
+    class _GoStub:
+        Figure = _Any
+    px = None
+    go = _GoStub()
 import config
 from utils.visualizations import apply_academic_styling
 

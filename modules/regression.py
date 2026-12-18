@@ -10,8 +10,15 @@ import pandas as pd
 from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from sklearn.model_selection import train_test_split
-import plotly.express as px
-import plotly.graph_objects as go
+try:
+    import plotly.express as px
+    import plotly.graph_objects as go
+except ImportError:
+    from typing import Any as _Any
+    class _GoStub:
+        Figure = _Any
+    px = None
+    go = _GoStub()
 import config
 from modules.data_cleaning import build_preprocessor_pipeline
 from utils.visualizations import apply_academic_styling

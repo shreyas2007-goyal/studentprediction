@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Sparkles, CheckCircle2, AlertTriangle, Play, Download, RotateCcw, Layers } from 'lucide-react';
-import { runDataCleaning, resetDataCleaning } from '../services/api';
+import { runDataCleaning, resetDataCleaning, downloadFileWithWorkspace } from '../services/api';
 
 export default function DataCleaning({ mlState, onDatasetChanged }) {
   const activeName = mlState?.active_dataset_name || 'Mathematics';
@@ -75,15 +75,14 @@ export default function DataCleaning({ mlState, onDatasetChanged }) {
               <RotateCcw className="w-3.5 h-3.5" />
               Restore Raw
             </button>
-            <a
-              href="/api/ml/export/cleaned-csv"
-              target="_blank"
-              rel="noreferrer"
+            <button
+              type="button"
+              onClick={() => downloadFileWithWorkspace('/api/ml/export/cleaned-csv', `${activeName}_cleaned.csv`)}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#EAF8F1] hover:bg-[#D5F2E3] text-[#289E68] border border-[#CAEDDC] text-xs font-bold"
             >
               <Download className="w-3.5 h-3.5" />
               Download Cleaned CSV
-            </a>
+            </button>
           </div>
         </div>
 

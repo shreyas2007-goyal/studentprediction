@@ -11,8 +11,15 @@ from sklearn.decomposition import PCA
 from sklearn.metrics import silhouette_score
 from sklearn.preprocessing import StandardScaler
 from scipy.cluster.hierarchy import dendrogram, linkage
-import plotly.express as px
-import plotly.graph_objects as go
+try:
+    import plotly.express as px
+    import plotly.graph_objects as go
+except ImportError:
+    from typing import Any as _Any
+    class _GoStub:
+        Figure = _Any
+    px = None
+    go = _GoStub()
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -40,13 +47,19 @@ def _resolve_numeric_cluster_features(df: pd.DataFrame, features: List[str] = No
     """Resolves numeric features for clustering, falling back cleanly for custom datasets."""
     excluded = {"passed", "_ml_target_binary", "_ml_target_reg"}
     if features is not None:
-        resolved = [f for f in features if f in df.columns and pd.api.types.is_numeric_dtype(df[f]) and f not in excluded]
+        resolved = [
+            f for f in features
+            if f in df.columns and pd.api.types.is_numeric_dtype(df[f]) and f not in excluded and df[f].nunique(dropna=True) > 1
+        ]
     else:
-        resolved = [f for f in DEFAULT_CLUSTER_FEATURES if f in df.columns and pd.api.types.is_numeric_dtype(df[f])]
+        resolved = [
+            f for f in DEFAULT_CLUSTER_FEATURES
+            if f in df.columns and pd.api.types.is_numeric_dtype(df[f]) and df[f].nunique(dropna=True) > 1
+        ]
     if len(resolved) < 2:
         resolved = [
             c for c in df.select_dtypes(include=["number"]).columns
-            if c not in excluded and not df[c].isnull().all()
+            if c not in excluded and not df[c].isnull().all() and df[c].nunique(dropna=True) > 1
         ][:12]
     return resolved
 
@@ -74,7 +87,10 @@ def compute_optimal_k_metrics(X_scaled: np.ndarray, max_k: int = 8) -> Dict[str,
         km = KMeans(n_clusters=k, random_state=config.DEFAULT_RANDOM_STATE, n_init=10)
         labels = km.fit_predict(X_scaled)
         inertias.append(float(km.inertia_))
-        silhouette_scores.append(round(float(silhouette_score(X_scaled, labels)), 4))
+        sil_sample = min(1500, len(X_scaled))
+        silhouette_scores.append(
+            round(float(silhouette_score(X_scaled, labels, sample_size=sil_sample, random_state=config.DEFAULT_RANDOM_STATE)), 4)
+        )
         
     best_k = k_range[int(np.argmax(silhouette_scores))]
     
@@ -160,14 +176,17 @@ def run_kmeans_clustering(
     clean_df["PCA1"] = coords_2d[:, 0]
     clean_df["PCA2"] = coords_2d[:, 1] if n_comp >= 2 else 0.0
     
-    # Also attach G3 and passed if available in original df
+    # Also attach primary target metric (G3, Exam_Score, math score, or last numeric col) if present
+    target_metric = next((c for c in ["G3", "Exam_Score", "math score", "Cumulative_GPA"] if c in df.columns), features[-1])
+    if target_metric in df.columns:
+        clean_df[target_metric] = df.loc[clean_df.index, target_metric]
     if "G3" in df.columns:
         clean_df["G3"] = df.loc[clean_df.index, "G3"]
     if "passed" in df.columns:
         clean_df["passed"] = df.loc[clean_df.index, "passed"]
         
     # Generate data-driven profile summary
-    profile_df = generate_cluster_profiles(clean_df, n_clusters)
+    profile_df = generate_cluster_profiles(clean_df, n_clusters, target_col=target_metric)
     
     # Map cluster numbers to meaningful data-driven descriptions
     label_map = profile_df.set_index("Cluster")["Assigned Label"].to_dict()
@@ -189,6 +208,8 @@ def run_hierarchical_clustering(
         features = _resolve_numeric_cluster_features(df, features)
         
     clean_df = df[features].dropna().copy()
+    if len(clean_df) > 2000:
+        clean_df = clean_df.sample(n=2000, random_state=config.DEFAULT_RANDOM_STATE)
     scaler = StandardScaler()
     X_scaled = scaler.fit_transform(clean_df)
     
@@ -203,39 +224,50 @@ def run_hierarchical_clustering(
     clean_df["PCA1"] = coords_2d[:, 0]
     clean_df["PCA2"] = coords_2d[:, 1] if n_comp >= 2 else 0.0
     
+    target_metric = next((c for c in ["G3", "Exam_Score", "math score", "Cumulative_GPA"] if c in df.columns), features[-1])
+    if target_metric in df.columns:
+        clean_df[target_metric] = df.loc[clean_df.index, target_metric]
     if "G3" in df.columns:
         clean_df["G3"] = df.loc[clean_df.index, "G3"]
     if "passed" in df.columns:
         clean_df["passed"] = df.loc[clean_df.index, "passed"]
         
-    profile_df = generate_cluster_profiles(clean_df, n_clusters)
+    profile_df = generate_cluster_profiles(clean_df, n_clusters, target_col=target_metric)
     label_map = profile_df.set_index("Cluster")["Assigned Label"].to_dict()
     clean_df["Cluster_Name"] = clean_df["Cluster"].map(label_map)
     
     return clean_df, hc, profile_df
 
 
-def generate_cluster_profiles(clustered_df: pd.DataFrame, n_clusters: int) -> pd.DataFrame:
+def generate_cluster_profiles(clustered_df: pd.DataFrame, n_clusters: int, target_col: str = "G3") -> pd.DataFrame:
     """
     Derives real statistical cluster profiles and maps data-driven descriptive labels.
-    Labels are dynamically based on observed mean G3, studytime, failures, and absences.
+    Adapts cleanly to UCI (G3) or Kaggle (Exam_Score, math score, etc.) datasets.
     """
+    metric_col = target_col if target_col in clustered_df.columns else next(
+        (c for c in ["G3", "Exam_Score", "math score", "Cumulative_GPA"] if c in clustered_df.columns),
+        None
+    )
+    study_col = "studytime" if "studytime" in clustered_df.columns else ("Hours_Studied" if "Hours_Studied" in clustered_df.columns else None)
+    att_col = "absences" if "absences" in clustered_df.columns else ("Attendance" if "Attendance" in clustered_df.columns else None)
+    fail_col = "failures" if "failures" in clustered_df.columns else None
+    cutoff = 10.0 if metric_col == "G3" else (65.0 if metric_col in ("Exam_Score", "math score") else float(clustered_df[metric_col].median()) if metric_col else 0.0)
+
     profiles = []
     
     for c in range(n_clusters):
         sub = clustered_df[clustered_df["Cluster"] == c]
-        n_students = len(sub)
-        pct = (n_students / len(clustered_df)) * 100
+        pct = (len(sub) / max(1, len(clustered_df))) * 100
         
-        avg_g3 = sub["G3"].mean() if "G3" in sub.columns else 0.0
-        avg_study = sub["studytime"].mean() if "studytime" in sub.columns else 0.0
-        avg_fail = sub["failures"].mean() if "failures" in sub.columns else 0.0
-        avg_abs = sub["absences"].mean() if "absences" in sub.columns else 0.0
-        pass_rate = (sub["G3"] >= 10).mean() * 100 if "G3" in sub.columns else 0.0
+        avg_g3 = float(sub[metric_col].mean()) if metric_col and len(sub) > 0 else 0.0
+        avg_study = float(sub[study_col].mean()) if study_col and len(sub) > 0 else 0.0
+        avg_fail = float(sub[fail_col].mean()) if fail_col and len(sub) > 0 else 0.0
+        avg_abs = float(sub[att_col].mean()) if att_col and len(sub) > 0 else 0.0
+        pass_rate = float((sub[metric_col] >= cutoff).mean() * 100) if metric_col and len(sub) > 0 else 0.0
         
         profiles.append({
             "Cluster": c,
-            "Students Count": n_students,
+            "Students Count": len(sub),
             "Percentage (%)": f"{pct:.1f}%",
             "Avg Final Grade (G3)": round(avg_g3, 2),
             "Pass Rate (%)": f"{pass_rate:.1f}%",

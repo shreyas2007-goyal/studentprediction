@@ -9,7 +9,7 @@ import {
   ChevronRight
 } from 'lucide-react';
 import RiskBadge from '../components/RiskBadge';
-import { getPredictions, deletePrediction } from '../services/api';
+import { getPredictions, deletePrediction, downloadFileWithWorkspace } from '../services/api';
 
 export default function History() {
   const [items, setItems] = useState([]);
@@ -70,14 +70,22 @@ export default function History() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <a href="/api/ml/export/history-csv" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#F4F6FA] hover:bg-[#E5EAF3] text-[#525E75] font-bold">
+          <button
+            type="button"
+            onClick={() => downloadFileWithWorkspace('/api/ml/export/history-csv', 'prediction_history.csv')}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#F4F6FA] hover:bg-[#E5EAF3] text-[#525E75] font-bold"
+          >
             <FileDown className="w-3.5 h-3.5 text-[#5267F2]" />
             CSV Export
-          </a>
-          <a href="/api/ml/export/excel" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#EAF8F1] hover:bg-[#D5F2E3] text-[#289E68] font-bold">
+          </button>
+          <button
+            type="button"
+            onClick={() => downloadFileWithWorkspace('/api/ml/export/excel', 'analytics_report.xlsx')}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#EAF8F1] hover:bg-[#D5F2E3] text-[#289E68] font-bold"
+          >
             <Table className="w-3.5 h-3.5" />
             Excel Export
-          </a>
+          </button>
         </div>
       </div>
 

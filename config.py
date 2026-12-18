@@ -1,29 +1,39 @@
 """
 Configuration settings for the Student Performance Prediction and Early Warning System.
 """
+import os
+import tempfile
 from pathlib import Path
 
-# Base Paths
+# Base Paths (Read-Only on Vercel serverless deployments)
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
-UPLOADED_DATA_DIR = DATA_DIR / "uploaded"
+KAGGLE_DATA_DIR = BASE_DIR / "Kaggle_Datasets"
 STUDENT_MAT_PATH = DATA_DIR / "student-mat.csv"
 STUDENT_POR_PATH = DATA_DIR / "student-por.csv"
 
-MODELS_DIR = BASE_DIR / "models"
+# Detect Serverless Environment (Vercel / AWS Lambda -> only /tmp is writable)
+IS_SERVERLESS = bool(os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"))
+RUNTIME_DIR = Path(os.environ.get("TMPDIR") or tempfile.gettempdir()) / "sp_analytics_runtime" if IS_SERVERLESS else BASE_DIR
+
+UPLOADED_DATA_DIR = (RUNTIME_DIR / "uploaded") if IS_SERVERLESS else (DATA_DIR / "uploaded")
+TRAINED_MODELS_DIR = RUNTIME_DIR / "Trained_Models"
+
+MODELS_DIR = RUNTIME_DIR / "models"
 REGRESSION_MODELS_DIR = MODELS_DIR / "regression"
 CLASSIFICATION_MODELS_DIR = MODELS_DIR / "classification"
 CLUSTERING_MODELS_DIR = MODELS_DIR / "clustering"
 PREPROCESSORS_DIR = MODELS_DIR / "preprocessors"
 
-DATABASE_DIR = BASE_DIR / "database"
+DATABASE_DIR = RUNTIME_DIR / "database"
 DATABASE_PATH = DATABASE_DIR / "predictions.db"
-REPORTS_DIR = BASE_DIR / "reports"
+REPORTS_DIR = RUNTIME_DIR / "reports"
 
-# Ensure runtime directories exist
+# Ensure runtime directories exist safely
 for p in [
-    DATA_DIR,
+    RUNTIME_DIR,
     UPLOADED_DATA_DIR,
+    TRAINED_MODELS_DIR,
     MODELS_DIR,
     REGRESSION_MODELS_DIR,
     CLASSIFICATION_MODELS_DIR,
@@ -32,7 +42,17 @@ for p in [
     DATABASE_DIR,
     REPORTS_DIR,
 ]:
-    p.mkdir(parents=True, exist_ok=True)
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+
+if not IS_SERVERLESS:
+    for p in [DATA_DIR, KAGGLE_DATA_DIR]:
+        try:
+            p.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
 
 # Project Metadata
 PROJECT_TITLE = "Student Performance Prediction and Early Warning System"

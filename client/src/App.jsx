@@ -5,6 +5,7 @@ import Dashboard from './pages/Dashboard';
 import DatasetManager from './pages/DatasetManager';
 import DataCleaning from './pages/DataCleaning';
 import Analytics from './pages/Analytics';
+import ImageStudio from './pages/ImageStudio';
 import ModelLab from './pages/ModelLab';
 import Predictor from './pages/Predictor';
 import Students from './pages/Students';
@@ -16,18 +17,21 @@ import {
   getDatasetsCatalog,
   getDatasetRecords,
   switchCohort,
+  selectRandomDataset,
+  uploadDatasetFile,
   checkAuthSession
 } from './services/api';
 
 const PAGE_TITLES = {
-  dashboard: 'Performance & Dataset Overview',
-  datasets: 'Database Manager & Multi-Format Upload',
-  cleaning: 'Data Cleaning & Preprocessing Pipeline',
-  analytics: 'Exploratory Data Analysis',
-  modellab: 'ML Training & Validation Lab',
-  predictor: 'Outcome & Risk Predictor',
-  students: 'Active Dataset Records',
-  history: 'Prediction Audit Log'
+  dashboard: 'Performance Overview',
+  datasets: 'Datasets & Random Runner',
+  cleaning: 'Data Cleaning',
+  analytics: 'Exploratory Analysis',
+  images: 'Chart Images (PNG & JPEG)',
+  modellab: 'ML Training Lab',
+  predictor: 'Outcome Predictor',
+  students: 'Dataset Records',
+  history: 'Prediction Log'
 };
 
 export default function App() {
@@ -111,10 +115,33 @@ export default function App() {
     }
   };
 
+  const handlePickRandomDataset = async () => {
+    try {
+      await selectRandomDataset({ scope: 'kaggle', run_live: false });
+      await loadWorkspaceData();
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const handleQuickUpload = async (file) => {
+    if (!file) return;
+    try {
+      const res = await uploadDatasetFile(file);
+      if (res?.success) {
+        await loadWorkspaceData();
+      } else {
+        window.alert(res?.error || 'Could not parse uploaded dataset.');
+      }
+    } catch (e) {
+      window.alert(e.response?.data?.error || e.message || 'Upload failed.');
+    }
+  };
+
   if (!authChecked) {
     return (
       <div className="min-h-screen bg-[#0b1426] flex items-center justify-center text-white text-sm font-semibold">
-        Loading Campus Portal...
+        Loading Portal...
       </div>
     );
   }
@@ -145,8 +172,10 @@ export default function App() {
             datasetsCatalog={datasetsCatalog}
             activeDatasetId={mlState?.active_dataset_id || 'Mathematics'}
             onDatasetSwitch={handleDatasetSwitch}
+            onPickRandom={handlePickRandomDataset}
+            onQuickUpload={handleQuickUpload}
             passRate={passRate}
-            pageTitle={PAGE_TITLES[activeTab] || 'Analytics Workbench'}
+            pageTitle={PAGE_TITLES[activeTab] || 'Analytics Portal'}
             currentUser={currentUser}
             onLogout={handleLogout}
           />
@@ -156,6 +185,7 @@ export default function App() {
               <Dashboard
                 activeDatasetId={mlState?.active_dataset_id}
                 onDatasetSwitch={handleDatasetSwitch}
+                onQuickUpload={handleQuickUpload}
                 selectedRecord={selectedRecord}
                 mlState={mlState}
                 setActiveTab={setActiveTab}
@@ -179,8 +209,11 @@ export default function App() {
             {activeTab === 'analytics' && (
               <Analytics mlState={mlState} />
             )}
+            {activeTab === 'images' && (
+              <ImageStudio mlState={mlState} recordsList={recordsList} />
+            )}
             {activeTab === 'modellab' && (
-              <ModelLab mlState={mlState} />
+              <ModelLab mlState={mlState} onDatasetChanged={loadWorkspaceData} />
             )}
             {activeTab === 'predictor' && (
               <Predictor

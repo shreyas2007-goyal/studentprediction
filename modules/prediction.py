@@ -148,29 +148,65 @@ def generate_academic_interventions(
             "priority": "Standard"
         })
         
-    # Factor-specific additions
-    absences = int(student_data.get("absences", 0))
-    if absences > 10:
-        recs.append({
-            "action": "Attendance Monitoring & Absence Resolution",
-            "details": f"Recorded absences ({absences} days) exceed healthy thresholds. Coordinate with student affairs to identify commute or health impediments.",
-            "priority": "High"
-        })
-        
-    studytime = int(student_data.get("studytime", 2))
-    if studytime <= 1:
-        recs.append({
-            "action": "Weekly Time-Management Coaching",
-            "details": "Self-reported study time is under 2 hours/week. Provide guided calendar planning to reserve at least 5 weekly study hours.",
-            "priority": "Medium"
-        })
-        
-    failures = int(student_data.get("failures", 0))
-    if failures > 0:
-        recs.append({
-            "action": "Prerequisite Concept Diagnostic Assessment",
-            "details": f"Given {failures} prior course failure(s), conduct a diagnostic test to identify missing prerequisite foundations.",
-            "priority": "High"
-        })
-        
+    # Factor-specific additions (supports both UCI & Kaggle Student Performance Tracking columns)
+    if "absences" in student_data:
+        try:
+            absences = int(float(student_data.get("absences", 0)))
+            if absences > 10:
+                recs.append({
+                    "action": "Attendance Monitoring & Absence Resolution",
+                    "details": f"Recorded absences ({absences} days) exceed healthy thresholds. Coordinate with student affairs to identify commute or health impediments.",
+                    "priority": "High"
+                })
+        except (ValueError, TypeError):
+            pass
+
+    if "Attendance" in student_data:
+        try:
+            att = float(student_data.get("Attendance", 85))
+            if att < 75:
+                recs.append({
+                    "action": "Attendance Recovery Plan",
+                    "details": f"Current attendance ({att:.0f}%) is below the 75% benchmark. Schedule weekly attendance check-ins.",
+                    "priority": "High"
+                })
+        except (ValueError, TypeError):
+            pass
+
+    if "studytime" in student_data:
+        try:
+            studytime = int(float(student_data.get("studytime", 2)))
+            if studytime <= 1:
+                recs.append({
+                    "action": "Weekly Time-Management Coaching",
+                    "details": "Self-reported study time is under 2 hours/week. Provide guided calendar planning to reserve at least 5 weekly study hours.",
+                    "priority": "Medium"
+                })
+        except (ValueError, TypeError):
+            pass
+
+    if "Hours_Studied" in student_data:
+        try:
+            hrs = float(student_data.get("Hours_Studied", 18))
+            if hrs < 12:
+                recs.append({
+                    "action": "Structured Study Schedule Expansion",
+                    "details": f"Logged study commitment ({hrs:.0f} hrs/wk) falls below peer median. Recommend increasing weekly guided study blocks.",
+                    "priority": "Medium"
+                })
+        except (ValueError, TypeError):
+            pass
+
+    if "failures" in student_data:
+        try:
+            failures = int(float(student_data.get("failures", 0)))
+            if failures > 0:
+                recs.append({
+                    "action": "Prerequisite Concept Diagnostic Assessment",
+                    "details": f"Given {failures} prior course failure(s), conduct a diagnostic test to identify missing prerequisite foundations.",
+                    "priority": "High"
+                })
+        except (ValueError, TypeError):
+            pass
+
     return recs

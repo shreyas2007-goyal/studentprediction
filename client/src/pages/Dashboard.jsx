@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
+import { ImageDown, Image, Upload } from 'lucide-react';
 import {
   DonutRingChart,
   SegmentedHorizontalBars,
@@ -6,16 +7,33 @@ import {
   RadarBenchmarkChart
 } from '../components/Charts';
 import { getDashboardSummary } from '../services/api';
+import { exportElementAsImage } from '../utils/imageExport';
 
 export default function Dashboard({
   activeDatasetId,
   onDatasetSwitch,
+  onQuickUpload,
   selectedRecord,
   mlState,
   setActiveTab
 }) {
   const [summary, setSummary] = useState(null);
   const [showPercent, setShowPercent] = useState(false);
+  const [snapBusy, setSnapBusy] = useState(null);
+  const [uploadBusy, setUploadBusy] = useState(false);
+  const dashboardRef = useRef(null);
+
+  const handleDashboardUpload = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onQuickUpload) return;
+    setUploadBusy(true);
+    try {
+      await onQuickUpload(file);
+    } finally {
+      setUploadBusy(false);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -33,9 +51,23 @@ export default function Dashboard({
     return () => { active = false; };
   }, [activeDatasetId, mlState?.target_col, mlState?.is_cleaned]);
 
+  const handleDashboardSnap = async (fmt) => {
+    if (!dashboardRef.current || snapBusy) return;
+    setSnapBusy(fmt);
+    try {
+      await exportElementAsImage(dashboardRef.current, `dashboard_${activeName}`, fmt);
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setSnapBusy(null);
+    }
+  };
+
   const isBuiltin = summary?.is_builtin !== false;
   const activeName = summary?.active_cohort || mlState?.active_dataset_name || 'Mathematics';
   const targetCol = summary?.target_col || mlState?.target_col || 'G3';
+  const cutoff = mlState?.cutoff ?? 10;
+  const strongT = summary?.active_stats?.strong_threshold;
 
   const cohorts = summary?.cohorts || {
     Mathematics: { total: 395, low_risk: 162, moderate_risk: 103, high_risk: 130, mean_g3: 10.42, pass_rate: 67.1, fail_rate: 32.9 },
@@ -44,6 +76,14 @@ export default function Dashboard({
   };
 
   const activeStats = summary?.active_stats || cohorts[activeName] || cohorts.Mathematics;
+
+  const tierLabels = isBuiltin
+    ? { pass: 'Strong Pass (≥12)', fail: 'At-Risk (<10)', borderline: 'Borderline (10–11)' }
+    : {
+        pass: strongT ? `Strong (≥${strongT})` : 'Strong Pass',
+        fail: `At-Risk (<${cutoff})`,
+        borderline: strongT ? `Borderline (${cutoff}–${strongT})` : 'Moderate'
+      };
 
   const horizontalRows = (summary?.cohort_completion_bars || []).map(item => ({
     label: item.label,
@@ -56,7 +96,7 @@ export default function Dashboard({
 
   const effortRows = (summary?.studytime_bars || []).map((s, idx) => ({
     label: s.label,
-    color: ['#EE786A', '#5267F2', '#49C98E'][idx % 3],
+    color: ['#EE786A', '#5267F2', '#49C98E', '#F5A479'][idx % 4],
     total: s.total,
     pass: s.pass_strong,
     borderline: s.borderline,
@@ -70,11 +110,13 @@ export default function Dashboard({
         { label: 'At-Risk Fail (<10)', value: activeStats.high_risk, color: '#4B56C0' }
       ]
     : [
-        { label: `Positive (${summary?.positive_label || 'Pass'})`, value: activeStats.low_risk, color: '#8574F7' },
-        { label: 'At-Risk / Negative', value: activeStats.high_risk, color: '#4B56C0' }
+        { label: tierLabels.pass, value: activeStats.low_risk, color: '#8574F7' },
+        ...(activeStats.moderate_risk > 0
+          ? [{ label: tierLabels.borderline, value: activeStats.moderate_risk, color: '#F5A479' }]
+          : []),
+        { label: tierLabels.fail, value: activeStats.high_risk, color: '#4B56C0' }
       ];
 
-  // Dynamic Radar Axes adapting seamlessly to ANY active dataset & selected record
   const rec = selectedRecord || {};
   const clampPct = (v) => Math.max(5, Math.min(100, Math.round(v)));
 
@@ -100,26 +142,30 @@ export default function Dashboard({
     if (!isNaN(val) && schemaItem && schemaItem.max > schemaItem.min) {
       return clampPct(((val - schemaItem.min) / (schemaItem.max - schemaItem.min)) * 100);
     }
+    if (!isNaN(val) && col === targetCol && mlState?.target_max > mlState?.target_min) {
+      return clampPct(((val - mlState.target_min) / (mlState.target_max - mlState.target_min)) * 100);
+    }
     return clampPct(fallbackMean || 50);
   };
 
   const radarAcademicAxes = Object.entries(b5).map(([label, benchVal]) => ({
-    label: label.slice(0, 14),
+    label: label.replace(/_/g, ' ').slice(0, 14),
     benchmark: benchVal,
     student: normalizeRecordVal(label, benchVal)
   }));
 
   const radarCompetencyAxes = Object.entries(b8).map(([label, benchVal]) => ({
-    label: label.slice(0, 14),
+    label: label.replace(/_/g, ' ').slice(0, 14),
     benchmark: benchVal,
     student: normalizeRecordVal(label, benchVal)
   }));
 
   const periodCols = summary?.period_difficulty_columns || [];
+  const recLabel = rec.Student_Name || rec.name || rec.Student_ID || 'Selected Row';
 
   return (
-    <div className="space-y-5">
-      {/* Section Header + "View in Percentage (%)" Pill Toggle */}
+    <div ref={dashboardRef} className="space-y-5">
+      {/* Section Header + Image Export + Toggle */}
       <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
         <div>
           <h2 className="text-base font-extrabold text-[#1D2433]">
@@ -130,24 +176,70 @@ export default function Dashboard({
           </p>
         </div>
 
-        <label className="inline-flex items-center gap-2.5 cursor-pointer select-none bg-white px-3 py-1.5 rounded-xl border border-[#EAEFF6] shadow-soft">
+        <div data-no-export="true" className="flex flex-wrap items-center gap-2">
+          {onQuickUpload && (
+            <label
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#5267F2] hover:bg-[#4356E0] text-white shadow-soft text-xs font-bold transition-colors cursor-pointer"
+              title="Upload your own CSV, Excel (.xlsx), Word (.docx), or TXT dataset to run on this dashboard"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              {uploadBusy ? 'Uploading...' : 'Put Dataset'}
+              <input
+                type="file"
+                accept=".csv,.tsv,.txt,.xlsx,.xls,.docx"
+                onChange={handleDashboardUpload}
+                className="hidden"
+              />
+            </label>
+          )}
           <button
             type="button"
-            role="switch"
-            aria-checked={showPercent}
-            onClick={() => setShowPercent(p => !p)}
-            className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
-              showPercent ? 'bg-[#5267F2]' : 'bg-[#CBD5E1]'
-            }`}
+            onClick={() => handleDashboardSnap('png')}
+            disabled={Boolean(snapBusy)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-[#E8ECFE] text-[#5267F2] border border-[#EAEFF6] shadow-soft text-xs font-bold transition-colors"
+            title="Download Dashboard View as PNG"
           >
-            <span
-              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
-                showPercent ? 'translate-x-[18px]' : 'translate-x-[3px]'
-              }`}
-            />
+            <ImageDown className="w-3.5 h-3.5" />
+            {snapBusy === 'png' ? 'Saving...' : 'Dashboard PNG'}
           </button>
-          <span className="text-xs font-semibold text-[#525E75]">View in Percentage (%)</span>
-        </label>
+          <button
+            type="button"
+            onClick={() => handleDashboardSnap('jpeg')}
+            disabled={Boolean(snapBusy)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-[#FCEEEB] text-[#D95344] border border-[#EAEFF6] shadow-soft text-xs font-bold transition-colors"
+            title="Download Dashboard View as JPEG"
+          >
+            <ImageDown className="w-3.5 h-3.5" />
+            {snapBusy === 'jpeg' ? 'Saving...' : 'Dashboard JPEG'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('images')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#EEF0FE] hover:bg-[#DFE4FD] text-[#5267F2] border border-[#D4DBFD] text-xs font-bold transition-colors"
+          >
+            <Image className="w-3.5 h-3.5" />
+            Image Studio
+          </button>
+
+          <label className="inline-flex items-center gap-2.5 cursor-pointer select-none bg-white px-3 py-1.5 rounded-xl border border-[#EAEFF6] shadow-soft">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={showPercent}
+              onClick={() => setShowPercent(p => !p)}
+              className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+                showPercent ? 'bg-[#5267F2]' : 'bg-[#CBD5E1]'
+              }`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                  showPercent ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                }`}
+              />
+            </button>
+            <span className="text-xs font-semibold text-[#525E75]">View in Percentage (%)</span>
+          </label>
+        </div>
       </div>
 
       {/* ROW 1: Peach-Header Table + Horizontal Stacked Progress Bars */}
@@ -173,8 +265,8 @@ export default function Dashboard({
                       className={`${isBuiltin && ['Mathematics', 'Portuguese'].includes(row.label) ? 'cursor-pointer hover:bg-[#F7F9FC]' : ''} ${isActiveRow ? 'bg-[#EEF0FE]/60' : ''}`}
                     >
                       <td className="py-3 px-3.5 font-bold text-[#1D2433] flex items-center gap-2">
-                        <span className="w-2 h-2 rounded-full" style={{ backgroundColor: row.color || '#8574F7' }}></span>
-                        {row.label}
+                        <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ backgroundColor: row.color || '#8574F7' }}></span>
+                        <span className="truncate">{row.label}</span>
                       </td>
                       <td className="py-3 px-3 text-center font-bold text-[#1D2433] tabular-nums">
                         {fullItem.mean_g3 ?? '--'}
@@ -210,6 +302,7 @@ export default function Dashboard({
             title="Outcome Distribution Bars"
             rows={horizontalRows}
             showPercent={showPercent}
+            tierLabels={tierLabels}
             legendSeries={horizontalRows.map(r => ({ label: r.label, color: r.color || '#8273F6' }))}
           />
         </div>
@@ -233,6 +326,7 @@ export default function Dashboard({
               title={isBuiltin ? 'Period & Study-Commitment Grade Breakdown' : 'Feature Quantile Outcome Breakdown'}
               groups={periodCols}
               showPercent={showPercent}
+              tierLabels={tierLabels}
             />
           ) : (
             <div className="sa-card p-6 flex items-center justify-center text-xs text-[#8A94A6] h-full">
@@ -247,14 +341,14 @@ export default function Dashboard({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           <RadarBenchmarkChart
             title="Primary Feature Profile Vs Benchmark"
-            studentLabel={isBuiltin ? (rec.name || 'Selected Record') : 'Selected Row'}
+            studentLabel={recLabel}
             benchmarkLabel="Dataset Mean"
             axes={radarAcademicAxes}
           />
           {radarCompetencyAxes.length >= 3 && (
             <RadarBenchmarkChart
               title="Multi-Factor Profile Vs Benchmark"
-              studentLabel={isBuiltin ? (rec.name || 'Selected Record') : 'Selected Row'}
+              studentLabel={recLabel}
               benchmarkLabel="Dataset Mean"
               axes={radarCompetencyAxes}
             />
@@ -296,6 +390,7 @@ export default function Dashboard({
               title="Subgroup Pass / At-Risk Completion"
               rows={effortRows}
               showPercent={showPercent}
+              tierLabels={tierLabels}
               legendSeries={effortRows.map(r => ({ label: r.label, color: r.color }))}
             />
           </div>

@@ -12,7 +12,8 @@ import {
   Target,
   Table2,
   History,
-  Cpu
+  Cpu,
+  Image
 } from 'lucide-react';
 
 export default function LeftProfileColumn({
@@ -35,6 +36,7 @@ export default function LeftProfileColumn({
     { id: 'datasets', label: 'Add / Switch Dataset', icon: FolderPlus },
     { id: 'cleaning', label: 'Data Cleaning', icon: Sparkles },
     { id: 'analytics', label: 'Exploratory Analysis', icon: LineChart },
+    { id: 'images', label: 'Chart Image Studio', icon: Image },
     { id: 'modellab', label: 'ML Training Lab', icon: FlaskConical },
     { id: 'predictor', label: 'Outcome Predictor', icon: Target },
     { id: 'students', label: 'Dataset Records', icon: Table2, count: totalRows },
@@ -44,16 +46,18 @@ export default function LeftProfileColumn({
   // Active Inspected Record Details
   const rec = selectedRecord || {};
   const recIndex = recordsList.indexOf(rec) >= 0 ? recordsList.indexOf(rec) : 0;
-  const displayName = rec.name
-    ? rec.name
-    : `Record #${recIndex + 1}`;
+  const rawName = rec.name || rec.Student_Name;
+  const rawId = rec.student_id || rec.Student_ID;
+  const displayName = rawName ? rawName : `Record #${recIndex + 1}`;
 
-  const displayId = rec.student_id
-    ? rec.student_id
+  const displayId = rawId
+    ? rawId
     : `${isBuiltin ? (datasetName === 'Portuguese' ? 'POR' : 'MAT') : 'REC'}-${String(recIndex + 1).padStart(4, '0')}`;
 
   const displaySubtitle = isBuiltin
     ? (rec.school === 'MS' ? 'Mousinho da Silveira' : 'Gabriel Pereira School')
+    : rec.Academic_Year
+    ? `Year ${rec.Academic_Year} · Sem ${rec.Current_Semester || 1} (${rec.Section || 'A'})`
     : `${datasetName} (${mlState?.columns_list?.length || 0} columns)`;
 
   const targetVal = rec[targetCol] ?? mlState?.avg_grade ?? '--';
@@ -61,8 +65,8 @@ export default function LeftProfileColumn({
     ? String(targetVal) === String(mlState?.positive_label)
     : Number(targetVal) >= Number(mlState?.cutoff ?? 10);
 
-  const initials = rec.name
-    ? String(rec.name).split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase()
+  const initials = rawName
+    ? String(rawName).split(/[\s_]+/).map(w => w[0]).join('').slice(0, 2).toUpperCase()
     : `R${recIndex + 1}`;
 
   // Compute record rank inside loaded slice or dataset
@@ -119,8 +123,10 @@ export default function LeftProfileColumn({
                 className="w-full px-2.5 py-1.5 rounded-lg bg-[#F5F7FB] border border-[#E5EAF3] text-[11px] font-semibold text-[#4A5EE5] focus:outline-none focus:border-[#5267F2] cursor-pointer"
               >
                 {recordsList.slice(0, 40).map((row, idx) => {
-                  const rowLabel = row.name
-                    ? `${row.student_id || idx + 1} — ${row.name}`
+                  const rowName = row.name || row.Student_Name;
+                  const rowId = row.student_id || row.Student_ID || `#${idx + 1}`;
+                  const rowLabel = rowName
+                    ? `${rowId} — ${rowName}`
                     : `Record #${idx + 1} (${targetCol}: ${row[targetCol] ?? '--'})`;
                   return (
                     <option key={idx} value={idx}>
