@@ -718,6 +718,7 @@ def get_telemetry_summary(date_str: Optional[str] = None, limit: int = 120) -> D
 
     return {
         "ist_date": target_date,
+        "admin_email": auth_service.get_admin_email(),
         "owner_email": auth_service.get_owner_email(),
         "storage_mode": storage_mode,
         "mac_notice": "Browser HTTPS sandboxes and Layer-3 routing strip hardware MAC addresses; IP, Edge Geo Location, OS, Browser, Device Type, Screen, Language, and Timezone are captured.",

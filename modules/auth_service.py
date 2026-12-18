@@ -53,12 +53,34 @@ _PG_AUTH_DDL = [
 _FALLBACK_LOCAL_SECRET = hashlib.sha256(b"analytics_portal_secret_2026").hexdigest()
 
 
+DEFAULT_PORTAL_ADMIN_EMAIL = "shreyasgoyal2007work@gmail.com"
+
+
+def get_admin_email() -> str:
+    """Returns the exclusive verified email authorized to access the Admin Portal."""
+    return (os.environ.get("PORTAL_ADMIN_EMAIL") or DEFAULT_PORTAL_ADMIN_EMAIL).strip().lower()
+
+
 def get_owner_email() -> str:
-    """Returns the configured portal owner/admin email that receives telemetry digests."""
+    """Returns the configured email address that receives daily telemetry digest reports."""
     return (
-        (os.environ.get("ADMIN_REPORT_EMAIL") or os.environ.get("SMTP_USER") or "hello2000goyal@gmail.com")
+        (os.environ.get("ADMIN_REPORT_EMAIL") or os.environ.get("SMTP_USER") or get_admin_email())
         .strip()
         .lower()
+    )
+
+
+def is_admin_user(user: Optional[Dict[str, Any]]) -> bool:
+    """Strictly allows admin access ONLY for OTP-verified sign-ins from get_admin_email()."""
+    if not isinstance(user, dict):
+        return False
+    email = str(user.get("email") or "").strip().lower()
+    prov = str(user.get("authProvider") or "").strip().lower()
+    return bool(
+        email
+        and email == get_admin_email()
+        and user.get("role") == "admin"
+        and prov in {"email", "google"}
     )
 
 
@@ -155,27 +177,17 @@ def verify_token(token: Optional[str]) -> Optional[Dict[str, Any]]:
             return None
         if parsed.get("exp") and time.time() * 1000 > float(parsed["exp"]):
             return None
+        # Clamp admin privileges strictly to verified portal administrator email
+        if parsed.get("role") == "admin" and not is_admin_user(parsed):
+            parsed["role"] = "student"
         return parsed
     except Exception:
         return None
 
 
 def _default_users() -> Dict[str, Dict[str, Any]]:
-    users: Dict[str, Dict[str, Any]] = {}
-    # Demo account removed: only optional env-configured admin is seeded cleanly
-    admin_pwd = (os.environ.get("PORTAL_ADMIN_PASS") or "").strip()
-    if admin_pwd:
-        users["admin"] = {
-            "user_id": "admin",
-            "email": "admin@portal.local",
-            "name": "Portal Admin",
-            "role": "admin",
-            "department": "Analytics",
-            "authProvider": "local",
-            "avatar": None,
-            "passwordHash": _hash_password(admin_pwd),
-        }
-    return users
+    # Zero hardcoded or fallback admin accounts; only verified shreyasgoyal2007work@gmail.com is admin.
+    return {}
 
 
 def _row_to_user(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -192,6 +204,14 @@ def _row_to_user(row: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _normalize_role_for_user(u: Dict[str, Any]) -> str:
+    email = str(u.get("email") or "").strip().lower()
+    prov = str(u.get("authProvider") or "").strip().lower()
+    if email and email == get_admin_email() and prov in {"email", "google"}:
+        return "admin"
+    return "student"
+
+
 def _load_users() -> Dict[str, Dict[str, Any]]:
     users = _default_users()
     if neon_db.is_enabled():
@@ -206,13 +226,11 @@ def _load_users() -> Dict[str, Dict[str, Any]]:
                 users.update(saved)
         except Exception:
             pass
-    # Ensure legacy demo or legacy hardcoded-password admin on disk can never authenticate
+    # Ensure legacy demo/local admin can never authenticate and enforce single admin email
     users.pop("demo_user", None)
-    admin_rec = users.get("admin")
-    if admin_rec and admin_rec.get("email") == "admin@portal.local":
-        env_admin_pwd = (os.environ.get("PORTAL_ADMIN_PASS") or "").strip()
-        if not env_admin_pwd or _verify_password("admin123", admin_rec.get("passwordHash", "")):
-            users.pop("admin", None)
+    users.pop("admin", None)
+    for u in users.values():
+        u["role"] = _normalize_role_for_user(u)
     return users
 
 
@@ -221,8 +239,10 @@ def _save_users(users: Dict[str, Dict[str, Any]]) -> None:
         neon_db.ensure_schema("auth", _PG_AUTH_DDL)
         now_ms = int(time.time() * 1000)
         for uid, u in users.items():
-            if uid == "admin" and u.get("email") == "admin@portal.local":
+            if uid in {"demo_user", "admin"} or u.get("email") == "admin@portal.local":
                 continue
+            safe_role = _normalize_role_for_user(u)
+            u["role"] = safe_role
             neon_db.execute_write(
                 """
                 INSERT INTO portal_users (
@@ -243,7 +263,7 @@ def _save_users(users: Dict[str, Dict[str, Any]]) -> None:
                     uid,
                     u.get("email", ""),
                     u.get("name", ""),
-                    u.get("role", "student"),
+                    safe_role,
                     u.get("department", "Analytics"),
                     u.get("authProvider", "local"),
                     u.get("avatar"),
@@ -255,8 +275,14 @@ def _save_users(users: Dict[str, Dict[str, Any]]) -> None:
         return
 
     try:
+        sanitized = {}
+        for uid, u in users.items():
+            if uid in {"demo_user", "admin"} or u.get("email") == "admin@portal.local":
+                continue
+            u["role"] = _normalize_role_for_user(u)
+            sanitized[uid] = u
         USERS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        USERS_FILE.write_text(json.dumps(users, indent=2), encoding="utf-8")
+        USERS_FILE.write_text(json.dumps(sanitized, indent=2), encoding="utf-8")
     except OSError:
         pass
 
@@ -329,11 +355,12 @@ def _mark_challenge_used(cid: str, exp_ms: float) -> None:
 
 
 def build_session_response(user: Dict[str, Any], extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    effective_role = _normalize_role_for_user(user)
     payload = {
         "user_id": user["user_id"],
         "email": user["email"],
         "name": user["name"],
-        "role": user.get("role", "student"),
+        "role": effective_role,
         "department": user.get("department", "Analytics"),
         "authProvider": user.get("authProvider", "local"),
         "avatar": user.get("avatar"),
@@ -380,8 +407,8 @@ def register_local(user_id: str, email: str, name: str, password: str, departmen
         raise ValueError("Full name must be at least 2 characters.")
     if len(pwd) < 6:
         raise ValueError("Password must be at least 6 characters.")
-    if clean_email == get_owner_email():
-        raise ValueError("This owner email requires Email OTP or Google verification.")
+    if clean_email == get_admin_email():
+        raise ValueError("This administrator email requires Email OTP or Google verification.")
 
     users = _load_users()
     if clean_id in users:
@@ -855,7 +882,7 @@ def verify_google_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
     users = _load_users()
     existing = next((u for u in users.values() if u.get("email", "").lower() == email), None)
     provider_val = str(parsed.get("provider") or ("google" if parsed.get("kind") == "gmail_otp" else "email"))
-    is_owner = email == get_owner_email()
+    is_admin = email == get_admin_email() and provider_val in {"email", "google"}
     if not existing:
         slug = re.sub(r"[^a-z0-9]", "", email.split("@")[0])[:12] or "user"
         uid = f"google_{profile_sub[-8:]}" if profile_sub else f"{provider_val}_{slug}_{secrets.token_hex(2)}"
@@ -863,8 +890,8 @@ def verify_google_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
             "user_id": uid,
             "email": email,
             "name": clean_name,
-            "role": "admin" if is_owner else "student",
-            "department": "Owner Admin" if is_owner else ("Google Sign-In" if provider_val == "google" else "Email OTP"),
+            "role": "admin" if is_admin else "student",
+            "department": "Portal Admin" if is_admin else ("Google Sign-In" if provider_val == "google" else "Email OTP"),
             "authProvider": provider_val,
             "avatar": profile_pic,
             "passwordHash": "",
@@ -873,8 +900,12 @@ def verify_google_otp(challenge_token: str, otp_code: str) -> Dict[str, Any]:
         _save_users(users)
     else:
         changed = False
-        if is_owner and existing.get("role") != "admin":
-            existing["role"] = "admin"
+        target_role = "admin" if is_admin else "student"
+        if existing.get("role") != target_role:
+            existing["role"] = target_role
+            changed = True
+        if existing.get("authProvider") != provider_val:
+            existing["authProvider"] = provider_val
             changed = True
         if clean_name and existing.get("name") != clean_name:
             existing["name"] = clean_name

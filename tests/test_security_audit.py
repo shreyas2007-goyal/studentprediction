@@ -384,12 +384,12 @@ def test_telemetry_admin_isolation_cron_auth_and_digest():
     assert client.get("/api/telemetry/summary", headers={"Authorization": f"Bearer {student_tok}"}).status_code == 403
     assert client.post("/api/telemetry/send-digest", headers={"Authorization": f"Bearer {student_tok}"}, json={}).status_code == 403
 
-    # Non-verified password registration using owner email must be rejected
+    # Non-verified password registration using admin email must be rejected
     r_hijack = client.post(
         "/api/auth/register",
         json={
             "user_id": f"hijack_{int(time.time() * 1000)}",
-            "email": "hello2000goyal@gmail.com",
+            "email": "shreyasgoyal2007work@gmail.com",
             "name": "Spoofer",
             "password": "Password#1234",
         },
@@ -418,7 +418,7 @@ def test_telemetry_admin_isolation_cron_auth_and_digest():
     assert r_track.status_code == 200
     assert r_track.json()["data"]["recorded"] is True
 
-    # Sign in as verified owner admin via OTP -> promotes to role='admin'
+    # Other verified emails (including SMTP sender hello2000goyal@gmail.com) MUST NOT get admin portal access
     captured = {}
 
     def fake_send_otp(recipient_email: str, otp_code: str, recipient_name: str):
@@ -426,7 +426,30 @@ def test_telemetry_admin_isolation_cron_auth_and_digest():
         captured["code"] = otp_code
 
     with patch("modules.auth_service._send_otp_email", side_effect=fake_send_otp):
-        r_req = client.post("/api/auth/email/send-otp", json={"email": "hello2000goyal@gmail.com", "name": "Owner"})
+        r_other_req = client.post("/api/auth/email/send-otp", json={"email": "hello2000goyal@gmail.com", "name": "Other User"})
+        assert r_other_req.status_code == 200
+        r_other_ver = client.post(
+            "/api/auth/email/verify-otp",
+            json={"challenge_token": r_other_req.json()["challenge_token"], "otp": captured["code"]},
+        )
+        assert r_other_ver.status_code == 200
+        other_data = r_other_ver.json()
+        assert other_data["user"]["role"] == "student"
+        assert client.get("/api/telemetry/summary", headers={"Authorization": f"Bearer {other_data['token']}"}).status_code == 403
+
+        # Pre-issued/tampered JWT claiming role='admin' for another email must be downgraded to student (403)
+        stale_admin_tok = auth_service.sign_payload({
+            "user_id": "other_admin",
+            "email": "hello2000goyal@gmail.com",
+            "name": "Stale Admin",
+            "role": "admin",
+            "authProvider": "email",
+            "exp": int(time.time() * 1000) + 600_000,
+        })
+        assert client.get("/api/telemetry/summary", headers={"Authorization": f"Bearer {stale_admin_tok}"}).status_code == 403
+
+        # Exclusive authorized admin email (shreyasgoyal2007work@gmail.com) gets admin role after OTP verification
+        r_req = client.post("/api/auth/email/send-otp", json={"email": "shreyasgoyal2007work@gmail.com", "name": "Shreyas Admin"})
         assert r_req.status_code == 200
         chal = r_req.json()["challenge_token"]
         r_ver = client.post("/api/auth/email/verify-otp", json={"challenge_token": chal, "otp": captured["code"]})
@@ -457,7 +480,11 @@ def test_telemetry_admin_isolation_cron_auth_and_digest():
         sent_capture["csv"] = csv_bytes.decode("utf-8")
 
     with (
-        patch.dict(os.environ, {"CRON_SECRET": "TEST_CRON_SECRET_XYZ_999"}, clear=False),
+        patch.dict(
+            os.environ,
+            {"CRON_SECRET": "TEST_CRON_SECRET_XYZ_999", "ADMIN_REPORT_EMAIL": "hello2000goyal@gmail.com"},
+            clear=False,
+        ),
         patch("modules.telemetry_service._send_email_with_csv", side_effect=fake_digest_mail),
     ):
         r_cron = client.get(

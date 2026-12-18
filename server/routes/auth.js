@@ -6,12 +6,11 @@ const axios = require('axios');
 const router = express.Router();
 const { User } = require('../models');
 const { PYTHON_URL } = require('../utils/pythonMlClient');
-const { TOKEN_SECRET, verifySignedToken, requireAdmin } = require('../middleware/auth');
+const { TOKEN_SECRET, PORTAL_ADMIN_EMAIL, isPortalAdminUser, verifySignedToken, requireAdmin } = require('../middleware/auth');
 
 const OAUTH_CONFIG_PATH = path.join(__dirname, '..', 'data', 'oauth_config.json');
 const UID_RE = /^[A-Za-z0-9_.-]{3,32}$/;
 const EMAIL_RE = /^[^\s@<>()[\]\\,;:\"]+@[^\s@<>()[\]\\,;:\"]+\.[A-Za-z]{2,}$/;
-const OWNER_EMAIL = (process.env.ADMIN_REPORT_EMAIL || process.env.SMTP_USER || 'hello2000goyal@gmail.com').trim().toLowerCase();
 
 function fireAuthTelemetry(req, payload, token = null) {
   const fwdHeaders = {};
@@ -72,11 +71,12 @@ function signPayload(payloadObj) {
 }
 
 function formatSessionResponse(user, extra = {}) {
+  const safeRole = isPortalAdminUser(user) ? 'admin' : 'student';
   const payload = {
     user_id: user.user_id,
     email: user.email,
     name: user.name,
-    role: user.role || 'student',
+    role: safeRole,
     department: user.department || 'Analytics',
     authProvider: user.authProvider || 'local',
     avatar: user.avatar || null,
@@ -100,26 +100,11 @@ function formatSessionResponse(user, extra = {}) {
 
 async function ensureDefaultUsers() {
   try {
-    // Demo account removed: remove any legacy demo_user record cleanly
-    const legacyDemo = await User.findOne({ user_id: 'demo_user' });
-    if (legacyDemo) {
-      await User.findByIdAndDelete(legacyDemo._id || legacyDemo.user_id);
-    }
-
-    const adminPass = process.env.PORTAL_ADMIN_PASS ? String(process.env.PORTAL_ADMIN_PASS).trim() : '';
-    if (adminPass) {
-      const adminAcc = {
-        user_id: 'admin',
-        email: 'admin@portal.local',
-        name: 'Portal Admin',
-        role: 'admin',
-        department: 'Analytics',
-        authProvider: 'local',
-        passwordHash: hashPassword(adminPass)
-      };
-      const exists = await User.findOne({ user_id: 'admin' });
-      if (!exists) {
-        await User.create(adminAcc);
+    // Remove legacy demo_user and hardcoded local admin accounts so only PORTAL_ADMIN_EMAIL holds admin
+    for (const staleId of ['demo_user', 'admin']) {
+      const stale = await User.findOne({ user_id: staleId });
+      if (stale) {
+        await User.findByIdAndDelete(stale._id || stale.user_id);
       }
     }
   } catch (e) {
@@ -238,8 +223,8 @@ router.post('/register', async (req, res) => {
     if (cleanPwd.length < 6) {
       return res.status(400).json({ success: false, error: 'Password must be at least 6 characters.' });
     }
-    if (cleanEmail === OWNER_EMAIL) {
-      return res.status(400).json({ success: false, error: 'This owner email requires Email OTP or Google verification.' });
+    if (cleanEmail === PORTAL_ADMIN_EMAIL) {
+      return res.status(400).json({ success: false, error: 'This administrator email requires Email OTP or Google verification.' });
     }
 
     const existingId = await User.findOne({ user_id: cleanId });

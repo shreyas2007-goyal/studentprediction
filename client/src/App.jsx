@@ -21,7 +21,8 @@ import {
   switchCohort,
   selectRandomDataset,
   uploadDatasetFile,
-  checkAuthSession
+  checkAuthSession,
+  isPortalAdmin
 } from './services/api';
 
 const PAGE_TITLES = {
@@ -288,7 +289,7 @@ export default function App() {
               />
             )}
             {activeTab === 'history' && <History />}
-            {activeTab === 'admin_audit' && currentUser?.role === 'admin' && (
+            {activeTab === 'admin_audit' && isPortalAdmin(currentUser) && (
               <AdminActivity currentUser={currentUser} />
             )}
           </main>

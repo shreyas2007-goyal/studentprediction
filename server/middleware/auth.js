@@ -4,6 +4,20 @@ const TOKEN_SECRET =
   (process.env.AUTH_SECRET && process.env.AUTH_SECRET.trim()) ||
   crypto.createHash('sha256').update('analytics_portal_secret_2026').digest('hex');
 
+const PORTAL_ADMIN_EMAIL = (process.env.PORTAL_ADMIN_EMAIL || 'shreyasgoyal2007work@gmail.com').trim().toLowerCase();
+
+function isPortalAdminUser(user) {
+  if (!user || typeof user !== 'object') return false;
+  const email = String(user.email || '').trim().toLowerCase();
+  const prov = String(user.authProvider || '').trim().toLowerCase();
+  return Boolean(
+    email &&
+    email === PORTAL_ADMIN_EMAIL &&
+    user.role === 'admin' &&
+    (prov === 'email' || prov === 'google')
+  );
+}
+
 function verifySignedToken(token) {
   if (!token || typeof token !== 'string' || !token.includes('.')) return null;
   const parts = token.split('.');
@@ -19,6 +33,9 @@ function verifySignedToken(token) {
     if (['gmail_otp', 'email_otp', 'phone_otp'].includes(parsed.kind)) return null; // Prevent OTP token session confusion
     if (!parsed.user_id) return null;
     if (parsed.exp && Date.now() > parsed.exp) return null;
+    if (parsed.role === 'admin' && !isPortalAdminUser(parsed)) {
+      parsed.role = 'student';
+    }
     return parsed;
   } catch (e) {
     return null;
@@ -41,10 +58,10 @@ function requireAuth(req, res, next) {
 
 function requireAdmin(req, res, next) {
   return requireAuth(req, res, () => {
-    if (req.user?.role !== 'admin') {
+    if (!isPortalAdminUser(req.user)) {
       return res.status(403).json({
         success: false,
-        error: 'Admin privileges required for this action.'
+        error: 'Restricted: only the authorized portal administrator email can access this resource.'
       });
     }
     return next();
@@ -53,6 +70,8 @@ function requireAdmin(req, res, next) {
 
 module.exports = {
   TOKEN_SECRET,
+  PORTAL_ADMIN_EMAIL,
+  isPortalAdminUser,
   verifySignedToken,
   requireAuth,
   requireAdmin

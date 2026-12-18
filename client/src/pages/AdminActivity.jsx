@@ -19,7 +19,8 @@ import {
   getTelemetrySummary,
   sendTelemetryDigestNow,
   downloadTelemetryCsv,
-  clearTelemetryLogs
+  clearTelemetryLogs,
+  isPortalAdmin
 } from '../services/api';
 
 function formatIstToday() {
@@ -103,10 +104,10 @@ export default function AdminActivity({ currentUser }) {
     }
   };
 
-  if (currentUser?.role !== 'admin') {
+  if (!isPortalAdmin(currentUser)) {
     return (
       <div className="sa-card p-6 text-center text-sm text-[#64748B]">
-        Owner admin access required to inspect visitor activity logs.
+        Restricted: Only the authorized administrator account (<code>shreyasgoyal2007work@gmail.com</code>) can access the Admin Portal.
       </div>
     );
   }
@@ -138,11 +139,11 @@ export default function AdminActivity({ currentUser }) {
       <div className="sa-card p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <div className="inline-flex items-center gap-2 px-2.5 py-0.5 rounded-full bg-[#EEF0FE] text-[#5267F2] text-[10px] font-bold uppercase tracking-wider mb-1.5">
-            Owner Admin Audit · {summary?.owner_email || currentUser?.email}
+            Admin Portal Access · {summary?.admin_email || currentUser?.email}
           </div>
           <h2 className="text-lg font-extrabold text-[#1D2433]">Visitor, Device & Sign-In Activity Monitor</h2>
           <p className="text-xs text-[#64748B] mt-0.5">
-            Scheduled daily digest emails automatically run at 11:30 PM IST via Vercel Cron ({summary?.storage_mode || 'SQLite'}).
+            Scheduled daily 11:30 PM IST digest emails to <strong>{summary?.owner_email || 'configured report inbox'}</strong> ({summary?.storage_mode || 'SQLite'}).
           </p>
         </div>
 

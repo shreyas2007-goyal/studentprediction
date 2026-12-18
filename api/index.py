@@ -201,7 +201,7 @@ async def google_cfg_post(request: Request):
     decoded = auth_service.verify_token(token)
     if not decoded:
         return JSONResponse(status_code=401, content={"success": False, "error": "Admin authentication required."})
-    if decoded.get("role") != "admin":
+    if not auth_service.is_admin_user(decoded):
         return JSONResponse(status_code=403, content={"success": False, "error": "Admin privileges required to modify OAuth configuration."})
 
     body = await request.json()
@@ -236,7 +236,7 @@ def _safe_record_telemetry(**kwargs: Any) -> None:
 
 
 def _is_admin_user(user: Optional[Dict[str, Any]]) -> bool:
-    return bool(user and user.get("role") == "admin")
+    return auth_service.is_admin_user(user)
 
 
 @app.post("/api/auth/login")

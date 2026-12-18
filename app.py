@@ -625,16 +625,16 @@ async def py_telemetry_track(request: Request):
 @app.get("/api/telemetry/summary")
 async def py_telemetry_summary(request: Request, date: Optional[str] = None, limit: int = 120):
     user = getattr(request.state, "user", None)
-    if not user or user.get("role") != "admin":
-        return JSONResponse(status_code=403, content={"success": False, "error": "Owner admin privileges required."})
+    if not auth_service.is_admin_user(user):
+        return JSONResponse(status_code=403, content={"success": False, "error": "Restricted: administrator email access required."})
     return {"success": True, "data": telemetry_service.get_telemetry_summary(date_str=date, limit=min(500, max(10, limit)))}
 
 
 @app.get("/api/telemetry/export")
 async def py_telemetry_export(request: Request, date: Optional[str] = None):
     user = getattr(request.state, "user", None)
-    if not user or user.get("role") != "admin":
-        return JSONResponse(status_code=403, content={"success": False, "error": "Owner admin privileges required."})
+    if not auth_service.is_admin_user(user):
+        return JSONResponse(status_code=403, content={"success": False, "error": "Restricted: administrator email access required."})
     csv_bytes = telemetry_service.export_telemetry_csv(date_str=date)
     fname = f"visitor_activity_{date or telemetry_service._today_ist_str()}.csv"
     return StreamingResponse(
@@ -647,8 +647,8 @@ async def py_telemetry_export(request: Request, date: Optional[str] = None):
 @app.post("/api/telemetry/send-digest")
 async def py_telemetry_send_digest(request: Request):
     user = getattr(request.state, "user", None)
-    if not user or user.get("role") != "admin":
-        return JSONResponse(status_code=403, content={"success": False, "error": "Owner admin privileges required."})
+    if not auth_service.is_admin_user(user):
+        return JSONResponse(status_code=403, content={"success": False, "error": "Restricted: administrator email access required."})
     try:
         body = await request.json()
     except Exception:
@@ -670,7 +670,7 @@ async def py_telemetry_daily_digest(request: Request, date: Optional[str] = None
     cron_secret = (os.environ.get("CRON_SECRET") or "").strip()
     authorized_cron = bool(cron_secret and bearer and hmac.compare_digest(bearer, cron_secret))
     decoded = auth_service.verify_token(bearer) if (bearer and not authorized_cron) else None
-    authorized_admin = bool(decoded and decoded.get("role") == "admin")
+    authorized_admin = auth_service.is_admin_user(decoded)
     if not (authorized_cron or authorized_admin):
         return JSONResponse(status_code=401, content={"success": False, "error": "Valid cron secret or admin auth required."})
     try:
@@ -685,8 +685,8 @@ async def py_telemetry_daily_digest(request: Request, date: Optional[str] = None
 @app.delete("/api/telemetry/logs")
 async def py_telemetry_clear(request: Request, date: Optional[str] = None):
     user = getattr(request.state, "user", None)
-    if not user or user.get("role") != "admin":
-        return JSONResponse(status_code=403, content={"success": False, "error": "Owner admin privileges required."})
+    if not auth_service.is_admin_user(user):
+        return JSONResponse(status_code=403, content={"success": False, "error": "Restricted: administrator email access required."})
     removed = telemetry_service.clear_telemetry_logs(date_str=date)
     return {"success": True, "removed": removed}
 

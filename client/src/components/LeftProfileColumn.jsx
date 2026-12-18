@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import StudentAvatar from './StudentAvatar';
 import { resolveStudentProfile } from '../utils/studentProfile';
+import { isPortalAdmin } from '../services/api';
 
 export default function LeftProfileColumn({
   activeTab,
@@ -45,7 +46,7 @@ export default function LeftProfileColumn({
     { id: 'predictor', label: 'Outcome Predictor', icon: Target },
     { id: 'students', label: 'Dataset Records', icon: Table2, count: totalRows },
     { id: 'history', label: 'Prediction Log', icon: History, count: stats?.totalPredictions },
-    ...(currentUser?.role === 'admin'
+    ...(isPortalAdmin(currentUser)
       ? [{ id: 'admin_audit', label: 'Admin Visitor Log', icon: ShieldCheck }]
       : [])
   ];

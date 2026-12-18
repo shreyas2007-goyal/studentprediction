@@ -241,6 +241,13 @@ export const checkAuthSession = (token) => api.get('/auth/me', {
   headers: { Authorization: `Bearer ${token}` }
 }).then(res => res.data);
 
+export const isPortalAdmin = (user) => Boolean(
+  user &&
+  user.role === 'admin' &&
+  String(user.email || '').trim().toLowerCase() === 'shreyasgoyal2007work@gmail.com' &&
+  ['email', 'google'].includes(String(user.authProvider || '').trim().toLowerCase())
+);
+
 // Owner Admin Visitor, Location, Device & Activity Telemetry
 export const getTelemetrySummary = (params) => api.get('/telemetry/summary', { params }).then(res => res.data);
 export const sendTelemetryDigestNow = (date) => api.post('/telemetry/send-digest', { date }).then(res => res.data);
