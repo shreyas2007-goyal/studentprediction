@@ -41,13 +41,16 @@ try {
 }
 
 export function recordActiveDatasetSelection(datasetId, datasetVersion, snapshot = null) {
+  const nextId = datasetId || activeDatasetMeta.id;
+  const nextVer = datasetVersion || (nextId === activeDatasetMeta.id ? activeDatasetMeta.version : null);
   activeDatasetMeta = {
-    id: datasetId || activeDatasetMeta.id,
-    version: datasetVersion || activeDatasetMeta.version
+    id: nextId,
+    version: nextVer
   };
   try {
     if (activeDatasetMeta.id) sessionStorage.setItem('sp_active_dataset_id', activeDatasetMeta.id);
     if (activeDatasetMeta.version) sessionStorage.setItem('sp_active_dataset_ver', activeDatasetMeta.version);
+    else sessionStorage.removeItem('sp_active_dataset_ver');
   } catch {
     // ignore
   }
@@ -61,7 +64,14 @@ export function recordActiveDatasetSelection(datasetId, datasetVersion, snapshot
       // fallback safely to in-memory snapshot only
     }
   } else if (datasetVersion && String(datasetVersion).startsWith('preset:')) {
-    inMemorySnapshot = { dataset_id: datasetId, version: datasetVersion };
+    inMemorySnapshot = { dataset_id: nextId, version: datasetVersion };
+    try {
+      sessionStorage.removeItem('sp_active_snapshot');
+    } catch {
+      // ignore
+    }
+  } else if (datasetId && inMemorySnapshot?.dataset_id && inMemorySnapshot.dataset_id !== datasetId) {
+    inMemorySnapshot = null;
     try {
       sessionStorage.removeItem('sp_active_snapshot');
     } catch {
@@ -82,7 +92,7 @@ function captureSnapshotPayload(resData) {
   } else if (body.active_dataset_id) {
     recordActiveDatasetSelection(
       body.active_dataset_id,
-      body.dataset_version || null,
+      body.dataset_version || body.version || null,
       null
     );
   }
@@ -121,6 +131,8 @@ api.interceptors.response.use(
       response.config?.url?.includes('/ml/dataset/configure') ||
       response.config?.url?.includes('/ml/cohort/switch') ||
       response.config?.url?.includes('/ml/dataset/random') ||
+      response.config?.url?.includes('/ml/models/load') ||
+      response.config?.url?.includes('/ml/models/live-train') ||
       response.config?.url?.includes('/ml/workspace/sync')
     ) {
       captureSnapshotPayload(response.data);
@@ -156,7 +168,10 @@ api.interceptors.response.use(
       !original._retriedWorkspaceSync
     ) {
       original._retriedWorkspaceSync = true;
-      const snap = inMemorySnapshot || (activeDatasetMeta.id ? { dataset_id: activeDatasetMeta.id } : null);
+      const snap =
+        inMemorySnapshot && (!activeDatasetMeta.id || inMemorySnapshot.dataset_id === activeDatasetMeta.id)
+          ? inMemorySnapshot
+          : (activeDatasetMeta.id ? { dataset_id: activeDatasetMeta.id } : null);
       if (snap) {
         if (!pendingSyncPromise) {
           pendingSyncPromise = axios
@@ -178,6 +193,10 @@ api.interceptors.response.use(
             });
         }
         await pendingSyncPromise;
+        original.headers = original.headers || {};
+        if (activeDatasetMeta.id) original.headers['X-Dataset-Id'] = activeDatasetMeta.id;
+        if (activeDatasetMeta.version) original.headers['X-Dataset-Version'] = activeDatasetMeta.version;
+        else delete original.headers['X-Dataset-Version'];
         return api(original);
       }
     }

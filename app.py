@@ -390,11 +390,12 @@ async def workspace_isolation_middleware(request: Request, call_next):
             if needs_ds or needs_ver:
                 is_preset_ver = not req_ds_ver or req_ds_ver.startswith("preset:")
                 loaded_ok = False
+                is_preset_id = req_ds_id in ("Mathematics", "Portuguese") or req_ds_id.startswith("kaggle_")
                 if STATE["active_df"] is None or cur_id != req_ds_id:
-                    if is_preset_ver and (req_ds_id in ("Mathematics", "Portuguese") or req_ds_id.startswith("kaggle_")):
+                    if is_preset_ver and is_preset_id:
                         loaded_ok = _activate_preset_sync(req_ds_id)
-                    else:
-                        loaded_ok = _activate_preset_sync(req_ds_id)
+                elif is_preset_ver and is_preset_id:
+                    loaded_ok = True
                 if not loaded_ok or (req_ds_ver and STATE.get("dataset_version") != req_ds_ver):
                     return _apply_ml_security_headers(
                         JSONResponse(
@@ -429,7 +430,13 @@ async def sync_workspace_dataset(payload: Dict[str, Any]):
 
     if not csv_text:
         if _activate_preset_sync(ds_id):
-            return {"status": "success", "active_dataset_id": STATE["active_dataset_id"], "version": STATE.get("dataset_version")}
+            ver = STATE.get("dataset_version")
+            return {
+                "status": "success",
+                "active_dataset_id": STATE["active_dataset_id"],
+                "dataset_version": ver,
+                "version": ver,
+            }
         return JSONResponse(status_code=404, content={"status": "error", "message": "csv_text missing for custom sync."})
 
     df, _ = parse_uploaded_file(payload.get("filename") or "dataset.csv", csv_text.encode("utf-8"))
@@ -1003,6 +1010,8 @@ async def live_train_active_dataset(payload: Dict[str, Any] = None):
 
     return {
         "status": "success",
+        "active_dataset_id": STATE["active_dataset_id"],
+        "dataset_version": STATE.get("dataset_version"),
         "saved_folder": saved_meta["folder"],
         "summary": saved_meta,
         "saved_models": list_saved_models(),
@@ -1038,6 +1047,7 @@ async def pick_random_dataset(payload: Dict[str, Any] = None):
         "chosen_dataset": chosen,
         "active_dataset_id": STATE["active_dataset_id"],
         "active_dataset_name": STATE["active_dataset_name"],
+        "dataset_version": STATE.get("dataset_version"),
         "target_col": STATE["target_col"],
         "total_rows": len(get_current_df()),
         "auto_trained": auto_train,
@@ -1077,6 +1087,8 @@ async def load_saved_model_api(payload: Dict[str, Any]):
     out_summary = {**saved["summary"], "sample_predictions": fresh_samples}
     return {
         "status": "success",
+        "active_dataset_id": STATE["active_dataset_id"],
+        "dataset_version": STATE.get("dataset_version"),
         "loaded_from_disk": True,
         "summary": out_summary,
     }

@@ -321,3 +321,53 @@ def test_academic_stage_prediction_preserves_g1_g2_and_zero_values(tmp_path: Pat
         headers=dh,
     )
     assert r_ew.status_code == 200, r_ew.text
+
+
+def test_random_sync_live_train_and_load_return_dataset_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    db_dir = tmp_path / "database"
+    db_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(config, "DATABASE_DIR", db_dir)
+    monkeypatch.setattr(config, "DATABASE_PATH", db_dir / "predictions.db")
+    monkeypatch.setattr(database_manager.neon_db, "is_enabled", lambda: False)
+    monkeypatch.setattr(telemetry_service.neon_db, "is_enabled", lambda: False)
+
+    tok = _mint_user("sync_u1", "sync1@gmail.com")
+    client = TestClient(vercel_api)
+    hdrs = {"Authorization": f"Bearer {tok}", "X-Workspace-Id": "ws_sync_ver"}
+
+    # Start on Mathematics
+    sw = client.post("/api/ml/cohort/switch", json={"dataset_id": "Mathematics"}, headers=hdrs).json()["data"]
+    dh = {**hdrs, "X-Dataset-Id": sw["active_dataset_id"], "X-Dataset-Version": sw["dataset_version"]}
+
+    # Random dataset switch must return matching dataset_version
+    rnd = client.post("/api/ml/dataset/random", json={"scope": "kaggle", "run_live": False}, headers=dh)
+    assert rnd.status_code == 200, rnd.text
+    rnd_data = rnd.json()["data"]
+    assert rnd_data.get("dataset_version") == f"preset:{rnd_data['active_dataset_id']}"
+
+    dh_rnd = {**hdrs, "X-Dataset-Id": rnd_data["active_dataset_id"], "X-Dataset-Version": rnd_data["dataset_version"]}
+    assert client.get("/api/ml/state", headers=dh_rnd).status_code == 200
+
+    # Preset workspace sync without csv_text must return dataset_version (not just version)
+    sy = client.post("/api/ml/workspace/sync", json={"dataset_id": "Portuguese"}, headers=hdrs)
+    assert sy.status_code == 200, sy.text
+    sy_data = sy.json()["data"]
+    assert sy_data.get("dataset_version") == "preset:Portuguese"
+
+    # Live train must return active_dataset_id & dataset_version
+    lt = client.post(
+        "/api/ml/models/live-train",
+        json={"algorithm": "logistic_regression", "mode": "early_warning"},
+        headers={**hdrs, "X-Dataset-Id": "Portuguese", "X-Dataset-Version": "preset:Portuguese"},
+    )
+    assert lt.status_code == 200, lt.text
+    lt_data = lt.json()["data"]
+    assert lt_data.get("active_dataset_id") == "Portuguese"
+    assert lt_data.get("dataset_version") == "preset:Portuguese"
+
+    # Loading that saved model from another active dataset returns Portuguese + preset:Portuguese
+    ld = client.post("/api/ml/models/load", json={"dataset_id": "Portuguese"}, headers=dh)
+    assert ld.status_code == 200, ld.text
+    ld_data = ld.json()["data"]
+    assert ld_data.get("active_dataset_id") == "Portuguese"
+    assert ld_data.get("dataset_version") == "preset:Portuguese"
