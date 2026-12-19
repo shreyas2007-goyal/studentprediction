@@ -118,7 +118,7 @@ def validate_student_inputs(inputs: Dict[str, Any], mode: str = "early_warning")
     sanitized = {}
     
     required_fields = list(config.EARLY_WARNING_FEATURES)
-    if mode == "academic_performance":
+    if mode in ("academic_performance", "academic_stage"):
         required_fields += config.MIDTERM_FEATURES
         
     for field in required_fields:

@@ -2077,14 +2077,19 @@ async def run_student_prediction(payload: Dict[str, Any], request: Request):
                 except Exception:
                     sanitized[col] = float(df[col].median())
             else:
-                sanitized[col] = str(raw_v) if raw_v not in [None, ""] else str(df[col].dropna().mode().iloc[0])
+                mode_s = df[col].dropna().mode()
+                fallback_cat = str(mode_s.iloc[0]) if not mode_s.empty else ""
+                sanitized[col] = str(raw_v) if raw_v not in [None, ""] else fallback_cat
 
-    pred = predict_student_risk(
-        student_data=sanitized,
-        classification_bundle=clf,
-        regression_bundle=reg,
-        mode=mode,
-    )
+    try:
+        pred = predict_student_risk(
+            student_data=sanitized,
+            classification_bundle=clf,
+            regression_bundle=reg,
+            mode=mode,
+        )
+    except KeyError as exc:
+        return JSONResponse(status_code=400, content={"status": "error", "message": f"Missing required feature input: {exc}"})
     STATE["last_prediction"] = pred
     contrib_records = pred["explanation"]["contributions_df"].head(12).to_dict(orient="records")
 

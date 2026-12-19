@@ -248,12 +248,12 @@ export default function Predictor({ mlState, onPredictionSaved }) {
               {mode === 'academic_stage' && (
                 <div className="grid grid-cols-2 gap-4 p-4 rounded-xl bg-[#EEF0FE]/60 border border-[#D4DBFB] text-xs">
                   <div>
-                    <div className="flex justify-between mb-1"><span className="font-semibold">G1</span><strong>{inputs.G1}/20</strong></div>
-                    <input type="range" min="0" max="20" value={inputs.G1 || 11} onChange={(e) => handleField('G1', Number(e.target.value))} className="w-full accent-[#5267F2]" />
+                    <div className="flex justify-between mb-1"><span className="font-semibold">G1</span><strong>{inputs.G1 ?? 11}/20</strong></div>
+                    <input type="range" min="0" max="20" value={inputs.G1 ?? 11} onChange={(e) => handleField('G1', Number(e.target.value))} className="w-full accent-[#5267F2]" />
                   </div>
                   <div>
-                    <div className="flex justify-between mb-1"><span className="font-semibold">G2</span><strong>{inputs.G2}/20</strong></div>
-                    <input type="range" min="0" max="20" value={inputs.G2 || 11} onChange={(e) => handleField('G2', Number(e.target.value))} className="w-full accent-[#5267F2]" />
+                    <div className="flex justify-between mb-1"><span className="font-semibold">G2</span><strong>{inputs.G2 ?? 11}/20</strong></div>
+                    <input type="range" min="0" max="20" value={inputs.G2 ?? 11} onChange={(e) => handleField('G2', Number(e.target.value))} className="w-full accent-[#5267F2]" />
                   </div>
                 </div>
               )}

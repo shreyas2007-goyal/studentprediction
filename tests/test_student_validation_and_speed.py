@@ -265,3 +265,59 @@ def test_prediction_cache_and_fast_svm_on_large_dataset(tmp_path: Path, monkeypa
     clf = client.post("/api/ml/classification/train", json={"algorithm": "svm", "mode": "early_warning", "class_weight": "none"}, headers=dh)
     assert clf.status_code == 200
     assert (time.perf_counter() - t3) < 8.0
+
+
+def test_academic_stage_prediction_preserves_g1_g2_and_zero_values(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    db_dir = tmp_path / "database"
+    db_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(config, "DATABASE_DIR", db_dir)
+    monkeypatch.setattr(config, "DATABASE_PATH", db_dir / "predictions.db")
+    monkeypatch.setattr(database_manager.neon_db, "is_enabled", lambda: False)
+    monkeypatch.setattr(telemetry_service.neon_db, "is_enabled", lambda: False)
+
+    tok = _mint_user("acad_u1", "acad1@gmail.com")
+    client = TestClient(vercel_api)
+    hdrs = {"Authorization": f"Bearer {tok}", "X-Workspace-Id": "ws_acad_1"}
+    sw = client.post("/api/ml/cohort/switch", json={"dataset_id": "Mathematics"}, headers=hdrs).json()["data"]
+    dh = {**hdrs, "X-Dataset-Id": sw["active_dataset_id"], "X-Dataset-Version": sw["dataset_version"]}
+
+    base_inputs = {
+        "school": "GP", "sex": "F", "age": 16, "address": "U", "famsize": "GT3", "Pstatus": "T",
+        "Medu": 2, "Fedu": 2, "Mjob": "other", "Fjob": "other", "reason": "course", "guardian": "mother",
+        "traveltime": 1, "studytime": 2, "failures": 0, "schoolsup": "no", "famsup": "yes", "paid": "no",
+        "activities": "yes", "nursery": "yes", "higher": "yes", "internet": "yes", "romantic": "no",
+        "famrel": 4, "freetime": 3, "goout": 3, "Dalc": 1, "Walc": 1, "health": 4, "absences": 4,
+    }
+
+    # academic_stage with G1/G2 must return 200 (not 500 KeyError)
+    r_ok = client.post(
+        "/api/predictions",
+        json={"student_id": "ACAD-1", "mode": "academic_stage", "cohort": "Mathematics", "inputs": {**base_inputs, "G1": 11, "G2": 12}},
+        headers=dh,
+    )
+    assert r_ok.status_code == 200, r_ok.text
+    assert r_ok.json()["success"] is True
+
+    # G1=0, G2=0 must be accepted cleanly
+    r_zero = client.post(
+        "/api/predictions",
+        json={"student_id": "ACAD-0", "mode": "academic_stage", "cohort": "Mathematics", "inputs": {**base_inputs, "G1": 0, "G2": 0}},
+        headers=dh,
+    )
+    assert r_zero.status_code == 200, r_zero.text
+
+    # Missing G1/G2 in academic_stage must return clean 400 (never 500 KeyError)
+    r_miss = client.post(
+        "/api/predictions",
+        json={"student_id": "ACAD-MISS", "mode": "academic_stage", "cohort": "Mathematics", "inputs": base_inputs},
+        headers=dh,
+    )
+    assert r_miss.status_code == 400, r_miss.text
+
+    # Switching back to early_warning without G1/G2 also returns 200
+    r_ew = client.post(
+        "/api/predictions",
+        json={"student_id": "EW-1", "mode": "early_warning", "cohort": "Mathematics", "inputs": base_inputs},
+        headers=dh,
+    )
+    assert r_ew.status_code == 200, r_ew.text
