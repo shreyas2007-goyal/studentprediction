@@ -90,6 +90,7 @@ function captureSnapshotPayload(resData) {
 
 const api = axios.create({
   baseURL: '/api',
+  timeout: 55000,
   withCredentials: true,
   headers: {
     'Content-Type': 'application/json'

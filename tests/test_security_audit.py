@@ -370,7 +370,9 @@ def test_authenticated_upload_endpoint_blocks_malware_http_400():
 # =====================================================================
 # 4. VISITOR TELEMETRY, OWNER-ADMIN PRIVACY & CRON DIGEST AUDIT
 # =====================================================================
-def test_telemetry_admin_isolation_cron_auth_and_digest():
+def test_telemetry_admin_isolation_cron_auth_and_digest(tmp_path, monkeypatch):
+    from modules import telemetry_service
+    monkeypatch.setattr(telemetry_service, "TELEMETRY_DB_PATH", tmp_path / "telemetry.db")
     # Clear any session cookie retained on the shared TestClient from earlier tests
     client.cookies.clear()
     # Unauthenticated access to telemetry summary/export/digest strictly blocked (401)

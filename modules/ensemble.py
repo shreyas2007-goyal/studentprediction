@@ -68,7 +68,14 @@ def run_stratified_kfold_cv(
     for train_idx, val_idx in skf.split(X, y):
         X_train_f, X_val_f = X.iloc[train_idx], X.iloc[val_idx]
         y_train_f, y_val_f = y[train_idx], y[val_idx]
-        
+
+        # Bound per-fold training rows on huge datasets so 5-fold CV finishes rapidly on serverless
+        if len(y_train_f) > 3000:
+            rng = np.random.default_rng(random_state)
+            sub_idx = rng.choice(len(y_train_f), size=3000, replace=False)
+            X_train_f = X_train_f.iloc[sub_idx]
+            y_train_f = y_train_f[sub_idx]
+
         # Fit preprocessor strictly on train fold
         preprocessor = build_preprocessor_pipeline(num_features, cat_features, scale_numeric=True)
         X_train_trans = preprocessor.fit_transform(X_train_f)
@@ -76,7 +83,7 @@ def run_stratified_kfold_cv(
         
         if model_type == "random_forest":
             model = RandomForestClassifier(
-                n_estimators=100,
+                n_estimators=60,
                 max_depth=6,
                 min_samples_leaf=3,
                 random_state=random_state

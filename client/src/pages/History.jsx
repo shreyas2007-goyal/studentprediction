@@ -6,7 +6,9 @@ import {
   Table,
   Trash2,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  AlertCircle,
+  CheckCircle2
 } from 'lucide-react';
 import RiskBadge from '../components/RiskBadge';
 import { getPredictions, deletePrediction, downloadFileWithWorkspace } from '../services/api';
@@ -19,6 +21,34 @@ export default function History() {
   const [search, setSearch] = useState('');
   const [riskFilter, setRiskFilter] = useState('');
   const [loading, setLoading] = useState(true);
+  const [feedback, setFeedback] = useState(null);
+
+  const handleExportHistoryCsv = async () => {
+    setFeedback(null);
+    if (total === 0 && !search && !riskFilter) {
+      setFeedback({
+        type: 'error',
+        text: 'No prediction logs recorded yet. Run a prediction in Outcome Predictor first, then click CSV Export.'
+      });
+      return;
+    }
+    try {
+      await downloadFileWithWorkspace('/api/ml/export/history-csv', 'prediction_history.csv');
+      setFeedback({ type: 'success', text: `Exported ${total} prediction log(s) to prediction_history.csv.` });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.response?.data?.error || err.message || 'CSV export failed.' });
+    }
+  };
+
+  const handleExportExcel = async () => {
+    setFeedback(null);
+    try {
+      await downloadFileWithWorkspace('/api/ml/export/excel', 'analytics_report.xlsx');
+      setFeedback({ type: 'success', text: 'Exported analytics_report.xlsx.' });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.response?.data?.error || err.message || 'Excel export failed.' });
+    }
+  };
 
   const loadData = async () => {
     setLoading(true);
@@ -72,7 +102,7 @@ export default function History() {
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <button
             type="button"
-            onClick={() => downloadFileWithWorkspace('/api/ml/export/history-csv', 'prediction_history.csv')}
+            onClick={handleExportHistoryCsv}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#F4F6FA] hover:bg-[#E5EAF3] text-[#525E75] font-bold"
           >
             <FileDown className="w-3.5 h-3.5 text-[#5267F2]" />
@@ -80,7 +110,7 @@ export default function History() {
           </button>
           <button
             type="button"
-            onClick={() => downloadFileWithWorkspace('/api/ml/export/excel', 'analytics_report.xlsx')}
+            onClick={handleExportExcel}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#EAF8F1] hover:bg-[#D5F2E3] text-[#289E68] font-bold"
           >
             <Table className="w-3.5 h-3.5" />
@@ -88,6 +118,19 @@ export default function History() {
           </button>
         </div>
       </div>
+
+      {feedback && (
+        <div
+          className={`px-4 py-3 rounded-2xl border text-xs font-semibold flex items-center gap-2 ${
+            feedback.type === 'success'
+              ? 'bg-[#EAF8F1] border-[#B6E8CF] text-[#1E7C50]'
+              : 'bg-[#FCEFEB] border-[#F8D4CD] text-[#C84333]'
+          }`}
+        >
+          {feedback.type === 'success' ? <CheckCircle2 className="w-4 h-4 flex-shrink-0" /> : <AlertCircle className="w-4 h-4 flex-shrink-0" />}
+          <span>{feedback.text}</span>
+        </div>
+      )}
 
       <div className="sa-card p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="relative flex-1 min-w-[220px]">

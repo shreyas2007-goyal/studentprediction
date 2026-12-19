@@ -673,38 +673,66 @@ def record_event(
 
 
 def get_telemetry_summary(date_str: Optional[str] = None, limit: int = 120) -> Dict[str, Any]:
-    target_date = _clean_text(date_str, 16, _today_ist_str()) or _today_ist_str()
+    raw_date = _clean_text(date_str, 16, _today_ist_str()) or _today_ist_str()
+    all_dates = raw_date.lower() == "all"
+    target_date = "all" if all_dates else raw_date
     use_neon = neon_db.is_enabled()
     if use_neon:
         neon_db.ensure_schema("telemetry", _PG_TELEMETRY_DDL)
-        sessions = neon_db.query_all(
-            "SELECT * FROM visitor_sessions WHERE ist_date = $1 ORDER BY last_seen_at DESC LIMIT $2",
-            (target_date, limit),
-        )
-        events = neon_db.query_all(
-            "SELECT * FROM activity_events WHERE ist_date = $1 ORDER BY id DESC LIMIT $2",
-            (target_date, limit * 2),
-        )
+        if all_dates:
+            sessions = neon_db.query_all(
+                "SELECT * FROM visitor_sessions ORDER BY last_seen_at DESC LIMIT $1",
+                (limit,),
+            )
+            events = neon_db.query_all(
+                "SELECT * FROM activity_events ORDER BY id DESC LIMIT $1",
+                (limit * 2,),
+            )
+        else:
+            sessions = neon_db.query_all(
+                "SELECT * FROM visitor_sessions WHERE ist_date = $1 ORDER BY last_seen_at DESC LIMIT $2",
+                (target_date, limit),
+            )
+            events = neon_db.query_all(
+                "SELECT * FROM activity_events WHERE ist_date = $1 ORDER BY id DESC LIMIT $2",
+                (target_date, limit * 2),
+            )
         digests = neon_db.query_all("SELECT * FROM digest_runs ORDER BY id DESC LIMIT 20", [])
         storage_mode = "Neon Serverless PostgreSQL"
     else:
         conn = _get_conn()
         try:
             cur = conn.cursor()
-            sessions = [
-                dict(r)
-                for r in cur.execute(
-                    "SELECT * FROM visitor_sessions WHERE ist_date = ? ORDER BY last_seen_at DESC LIMIT ?",
-                    (target_date, limit),
-                ).fetchall()
-            ]
-            events = [
-                dict(r)
-                for r in cur.execute(
-                    "SELECT * FROM activity_events WHERE ist_date = ? ORDER BY id DESC LIMIT ?",
-                    (target_date, limit * 2),
-                ).fetchall()
-            ]
+            if all_dates:
+                sessions = [
+                    dict(r)
+                    for r in cur.execute(
+                        "SELECT * FROM visitor_sessions ORDER BY last_seen_at DESC LIMIT ?",
+                        (limit,),
+                    ).fetchall()
+                ]
+                events = [
+                    dict(r)
+                    for r in cur.execute(
+                        "SELECT * FROM activity_events ORDER BY id DESC LIMIT ?",
+                        (limit * 2,),
+                    ).fetchall()
+                ]
+            else:
+                sessions = [
+                    dict(r)
+                    for r in cur.execute(
+                        "SELECT * FROM visitor_sessions WHERE ist_date = ? ORDER BY last_seen_at DESC LIMIT ?",
+                        (target_date, limit),
+                    ).fetchall()
+                ]
+                events = [
+                    dict(r)
+                    for r in cur.execute(
+                        "SELECT * FROM activity_events WHERE ist_date = ? ORDER BY id DESC LIMIT ?",
+                        (target_date, limit * 2),
+                    ).fetchall()
+                ]
             digests = [
                 dict(r)
                 for r in cur.execute(
@@ -798,7 +826,7 @@ def export_telemetry_csv(date_str: Optional[str] = None) -> bytes:
             ev.get("session_id") or "",
             ev.get("visitor_id") or "",
         ])
-    return buf.getvalue().encode("utf-8")
+    return buf.getvalue().encode("utf-8-sig")
 
 
 def clear_telemetry_logs(date_str: Optional[str] = None) -> int:

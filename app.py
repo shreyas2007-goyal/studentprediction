@@ -14,10 +14,10 @@ import re
 import threading
 import uuid
 from pathlib import Path
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Tuple
 
 from fastapi import FastAPI, Request, UploadFile, File, Form, HTTPException
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 try:
     from fastapi.staticfiles import StaticFiles
     from fastapi.templating import Jinja2Templates
@@ -40,6 +40,7 @@ from modules.data_loader import (
 )
 from modules.dataset_manager import (
     parse_uploaded_file,
+    validate_student_performance_dataset,
     infer_default_target_config,
     register_uploaded_dataset,
     update_registered_dataset,
@@ -138,7 +139,28 @@ templates = Jinja2Templates(directory=str(TEMPLATES_DIR)) if (Jinja2Templates an
 # Per-Visitor Isolated Workspaces
 _CURRENT_WS_ID: contextvars.ContextVar[str] = contextvars.ContextVar("app_ws_id", default="default")
 _WORKSPACES: Dict[str, Dict[str, Any]] = {}
+_MODEL_BUNDLE_CACHE: Dict[Tuple[str, str, str, str], Dict[str, Any]] = {}
 _WS_LOCK = threading.Lock()
+
+
+def _get_cached_bundles(mode: str) -> Optional[Dict[str, Any]]:
+    ws_id = _CURRENT_WS_ID.get() or "default"
+    ds_id = str(STATE.get("active_dataset_id") or "")
+    ds_ver = str(STATE.get("dataset_version") or "")
+    key = (ws_id if not ds_ver.startswith("preset:") else "__preset__", ds_id, ds_ver, mode)
+    with _WS_LOCK:
+        return _MODEL_BUNDLE_CACHE.get(key)
+
+
+def _set_cached_bundles(mode: str, clf: Any, reg: Any) -> None:
+    ws_id = _CURRENT_WS_ID.get() or "default"
+    ds_id = str(STATE.get("active_dataset_id") or "")
+    ds_ver = str(STATE.get("dataset_version") or "")
+    key = (ws_id if not ds_ver.startswith("preset:") else "__preset__", ds_id, ds_ver, mode)
+    with _WS_LOCK:
+        if len(_MODEL_BUNDLE_CACHE) >= 24 and key not in _MODEL_BUNDLE_CACHE:
+            _MODEL_BUNDLE_CACHE.pop(next(iter(_MODEL_BUNDLE_CACHE)), None)
+        _MODEL_BUNDLE_CACHE[key] = {"clf": clf, "reg": reg}
 
 
 def _new_workspace_dict() -> Dict[str, Any]:
@@ -1076,6 +1098,7 @@ async def upload_dataset_multi(
         return JSONResponse(status_code=413, content={"status": "error", "message": "Uploaded file exceeds 10 MB limit."})
     try:
         df, extra_meta = parse_uploaded_file(file.filename or "dataset.csv", contents, sheet_name=sheet_name)
+        validate_student_performance_dataset(df, extra_meta.get("safe_filename") or file.filename or "")
     except Exception as e:
         return JSONResponse(status_code=400, content={"status": "error", "message": str(e)})
 
@@ -1857,7 +1880,8 @@ async def run_classification(payload: Dict[str, Any]):
     STATE["active_single_clf"] = res
     cm_interp = explain_educational_confusion_matrix(res["confusion_matrix"])
 
-    all_res = train_all_classifiers(work_df, valid_features, target=clf_target, test_size=test_size)
+    precomputed = {algo: res} if class_weight == "none" else None
+    all_res = train_all_classifiers(work_df, valid_features, target=clf_target, test_size=test_size, precomputed=precomputed)
     STATE["all_classifiers_res"] = all_res
     roc_dict = {
         "Logistic Regression": (all_res["logistic_regression"]["fpr"], all_res["logistic_regression"]["tpr"], all_res["logistic_regression"]["roc_auc"]),
@@ -2014,17 +2038,25 @@ async def run_student_prediction(payload: Dict[str, Any], request: Request):
     mode = payload.get("mode", "early_warning")
     student_data = payload.get("features", {})
 
-    work_df, feats, reg_target, clf_target, _ = _get_modeling_context(mode)
+    work_df, feats, reg_target, clf_target, reg_supported = _get_modeling_context(mode)
 
-    clf = STATE["active_single_clf"]
-    reg = STATE["active_mlr_bundle"]
+    cached = _get_cached_bundles(mode)
+    clf = cached.get("clf") if cached else STATE["active_single_clf"]
+    reg = cached.get("reg") if cached else STATE["active_mlr_bundle"]
 
+    cache_dirty = False
     if clf is None or clf.get("features") != feats:
         clf = train_single_classifier("logistic_regression", work_df, feats, target=clf_target)
         STATE["active_single_clf"] = clf
-    if reg is None or reg.get("features") != feats:
+        cache_dirty = True
+    if reg_supported and (reg is None or reg.get("features") != feats):
         reg = train_multiple_linear_regression(work_df, feats, target=reg_target)
         STATE["active_mlr_bundle"] = reg
+        cache_dirty = True
+    elif not reg_supported:
+        reg = None
+    if cache_dirty or not cached:
+        _set_cached_bundles(mode, clf, reg)
 
     # Coerce user values smoothly against dataset schema
     if STATE["is_builtin"] and "G3" in df.columns:
@@ -2188,9 +2220,9 @@ async def export_cleaned_csv():
     df = get_current_df()
     export_cols = [c for c in df.columns if c not in {"passed", "_ml_target_binary", "_ml_target_reg"}]
     csv_bytes = df_to_csv_bytes(df[export_cols])
-    return StreamingResponse(
-        io.BytesIO(csv_bytes),
-        media_type="text/csv",
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f"attachment; filename=cleaned_{_safe_dl_name(STATE['active_dataset_id'])}.csv"},
     )
 
@@ -2203,9 +2235,9 @@ async def export_history_csv(request: Request):
         is_admin=auth_service.is_admin_user(user),
     )
     csv_bytes = df_to_csv_bytes(df)
-    return StreamingResponse(
-        io.BytesIO(csv_bytes),
-        media_type="text/csv",
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": "attachment; filename=prediction_history.csv"},
     )
 

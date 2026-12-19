@@ -94,10 +94,14 @@ export default function DatasetManager({
         setSheetName('');
         if (onDatasetChanged) await onDatasetChanged();
       } else {
-        setUploadError(res?.error || 'Could not parse dataset file.');
+        const msg = res?.error || 'The dataset you are trying to upload is not valid. Upload a valid dataset.';
+        setUploadError(msg);
+        if (typeof window !== 'undefined' && window.alert) window.alert(msg);
       }
     } catch (err) {
-      setUploadError(err.response?.data?.error || err.message || 'Upload failed.');
+      const msg = err.response?.data?.error || err.message || 'The dataset you are trying to upload is not valid. Upload a valid dataset.';
+      setUploadError(msg);
+      if (typeof window !== 'undefined' && window.alert) window.alert(msg);
     } finally {
       setUploading(false);
     }

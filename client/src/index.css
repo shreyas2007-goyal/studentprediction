@@ -66,3 +66,14 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #94A3B8;
 }
+
+@keyframes sp-progress-slide {
+  0% { transform: translateX(-100%); }
+  50% { transform: translateX(85%); }
+  100% { transform: translateX(220%); }
+}
+
+.sp-progress-bar {
+  width: 45%;
+  animation: sp-progress-slide 1.35s ease-in-out infinite;
+}

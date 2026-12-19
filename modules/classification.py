@@ -82,16 +82,31 @@ def train_single_classifier(
             random_state=random_state
         )
     elif algorithm == "svm":
+        # RBF SVC with internal 5-fold Platt scaling is O(n^2–n^3); cap to stratified 1500 rows for fast responsive inference
+        svm_max_rows = 1500
+        if len(y_train) > svm_max_rows:
+            _, X_fit, _, y_fit = train_test_split(
+                X_train_trans,
+                y_train,
+                test_size=svm_max_rows,
+                random_state=random_state,
+                stratify=y_train if (len(np.unique(y_train)) >= 2 and np.min(np.unique(y_train, return_counts=True)[1]) >= 2) else None,
+            )
+        else:
+            X_fit, y_fit = X_train_trans, y_train
         model = SVC(
             kernel=svm_kernel,
             probability=True,
             class_weight=class_weight,
+            cache_size=200,
             random_state=random_state
         )
+        model.fit(X_fit, y_fit)
     else:
         raise ValueError(f"Unsupported algorithm '{algorithm}'. Choose from 'logistic_regression', 'decision_tree', 'svm'.")
-        
-    model.fit(X_train_trans, y_train)
+
+    if algorithm != "svm":
+        model.fit(X_train_trans, y_train)
     
     y_pred_train = model.predict(X_train_trans)
     y_pred_test = model.predict(X_test_trans)
@@ -161,11 +176,14 @@ def train_all_classifiers(
     features: List[str],
     target: str = "passed",
     test_size: float = 0.20,
-    random_state: int = config.DEFAULT_RANDOM_STATE
+    random_state: int = config.DEFAULT_RANDOM_STATE,
+    precomputed: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Dict[str, Dict[str, Any]]:
-    """Trains all three baseline classifiers for side-by-side comparison."""
-    results = {}
+    """Trains all three baseline classifiers for side-by-side comparison, reusing any precomputed bundle."""
+    results = dict(precomputed or {})
     for algo in ["logistic_regression", "decision_tree", "svm"]:
+        if algo in results and results[algo] is not None:
+            continue
         results[algo] = train_single_classifier(
             algorithm=algo,
             df=df,

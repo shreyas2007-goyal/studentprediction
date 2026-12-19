@@ -85,10 +85,10 @@ def compute_optimal_k_metrics(X_scaled: np.ndarray, max_k: int = 8) -> Dict[str,
     silhouette_scores = []
     
     for k in k_range:
-        km = KMeans(n_clusters=k, random_state=config.DEFAULT_RANDOM_STATE, n_init=10)
+        km = KMeans(n_clusters=k, random_state=config.DEFAULT_RANDOM_STATE, n_init=5)
         labels = km.fit_predict(X_scaled)
         inertias.append(float(km.inertia_))
-        sil_sample = min(1500, len(X_scaled))
+        sil_sample = min(1000, len(X_scaled))
         silhouette_scores.append(
             round(float(silhouette_score(X_scaled, labels, sample_size=sil_sample, random_state=config.DEFAULT_RANDOM_STATE)), 4)
         )

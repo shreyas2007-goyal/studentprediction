@@ -8,9 +8,12 @@ import {
   Play,
   CheckCircle2,
   Shuffle,
-  HardDrive
+  HardDrive,
+  AlertCircle,
+  Download
 } from 'lucide-react';
 import ChartExportButtons from '../components/ChartExportButtons';
+import MLProgressLoader from '../components/MLProgressLoader';
 import {
   runSimpleRegression,
   runMultipleRegression,
@@ -31,6 +34,41 @@ export default function ModelLab({ mlState, onDatasetChanged }) {
 
   const [activeSubTab, setActiveSubTab] = useState('live');
   const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const reportError = (e, fallback = 'Model operation failed. Please try again.') => {
+    setErrorMsg(
+      e?.response?.data?.error ||
+      (e?.code === 'ECONNABORTED' ? 'Request timed out while waking the server. Please retry.' : e?.message) ||
+      fallback
+    );
+  };
+
+  const handleDownloadSampleCsv = () => {
+    const rows = liveSummary?.sample_predictions || [];
+    if (!rows.length) return;
+    const header = ['Record', `Actual_${liveSummary?.target_col || 'Target'}`, 'Predicted_Value', 'Class_Output', 'Fail_Risk_Pct', 'Match'];
+    const csvLines = [
+      header.join(','),
+      ...rows.map((r) => [
+        `"${String(r.record_ref || '').replace(/"/g, '""')}"`,
+        `"${String(r.actual_target ?? '').replace(/"/g, '""')}"`,
+        `"${String(r.predicted_value ?? '').replace(/"/g, '""')}"`,
+        r.predicted_outcome || '',
+        Math.round((r.fail_probability || 0) * 100),
+        r.match ? 'Match' : 'Miss'
+      ].join(','))
+    ];
+    const blob = new Blob(['\uFEFF' + csvLines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(liveSummary?.dataset_name || activeDataset).replace(/[^A-Za-z0-9_-]/g, '_')}_sample_predictions.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  };
 
   const rocRef = useRef(null);
   const regScatterRef = useRef(null);
@@ -73,14 +111,17 @@ export default function ModelLab({ mlState, onDatasetChanged }) {
 
   const handleLiveTrainNow = async () => {
     setLoading(true);
+    setErrorMsg('');
     try {
       const res = await liveTrainSelectedModel({ algorithm: liveAlgo, mode: 'early_warning' });
       if (res?.success) {
         setLiveSummary(res.data.summary);
         if (onDatasetChanged) await onDatasetChanged();
+      } else {
+        setErrorMsg(res?.error || 'Live training failed.');
       }
     } catch (e) {
-      console.error(e);
+      reportError(e, 'Live training failed.');
     } finally {
       setLoading(false);
     }
@@ -88,6 +129,7 @@ export default function ModelLab({ mlState, onDatasetChanged }) {
 
   const handleRandomDatasetAndRun = async (runLive = true) => {
     setLoading(true);
+    setErrorMsg('');
     try {
       const res = await selectRandomDataset({
         scope: 'kaggle',
@@ -103,7 +145,7 @@ export default function ModelLab({ mlState, onDatasetChanged }) {
         if (onDatasetChanged) await onDatasetChanged();
       }
     } catch (e) {
-      console.error(e);
+      reportError(e, 'Random dataset run failed.');
     } finally {
       setLoading(false);
     }
@@ -112,11 +154,12 @@ export default function ModelLab({ mlState, onDatasetChanged }) {
   const handleRunSavedRefresh = async () => {
     if (!mlState?.active_dataset_id) return;
     setLoading(true);
+    setErrorMsg('');
     try {
       const res = await loadSavedModelById(mlState.active_dataset_id);
       if (res?.success) setLiveSummary(res.data.summary);
     } catch (e) {
-      console.error(e);
+      reportError(e, 'Could not load saved model.');
     } finally {
       setLoading(false);
     }
@@ -124,11 +167,12 @@ export default function ModelLab({ mlState, onDatasetChanged }) {
 
   const handleRunClassification = async (algo = clfAlgo, mode = clfMode) => {
     setLoading(true);
+    setErrorMsg('');
     try {
       const res = await trainClassifiers({ algorithm: algo, mode, test_size: 0.2 });
       if (res?.success) setClassData(res.data);
     } catch (e) {
-      console.error(e);
+      reportError(e, 'Classification training failed.');
     } finally {
       setLoading(false);
     }
@@ -136,13 +180,14 @@ export default function ModelLab({ mlState, onDatasetChanged }) {
 
   const handleRunRegression = async (rType = regType, feat = simpleFeat, rMode = regMode) => {
     setLoading(true);
+    setErrorMsg('');
     try {
       const res = rType === 'simple'
         ? await runSimpleRegression({ feature: feat, test_size: 0.2 })
         : await runMultipleRegression({ mode: rMode, test_size: 0.2 });
       if (res?.success) setRegData(res.data);
     } catch (e) {
-      console.error(e);
+      reportError(e, 'Regression training failed.');
     } finally {
       setLoading(false);
     }
@@ -150,6 +195,7 @@ export default function ModelLab({ mlState, onDatasetChanged }) {
 
   const handleRunFairness = async (attribute = fairAttr || undefined) => {
     setLoading(true);
+    setErrorMsg('');
     try {
       const res = await auditFairness(attribute);
       if (res?.success) {
@@ -157,7 +203,7 @@ export default function ModelLab({ mlState, onDatasetChanged }) {
         setFairAttr(res.data.demographic_col);
       }
     } catch (e) {
-      console.error(e);
+      reportError(e, 'Fairness audit failed.');
     } finally {
       setLoading(false);
     }
@@ -165,11 +211,12 @@ export default function ModelLab({ mlState, onDatasetChanged }) {
 
   const handleRunClustering = async (k = clusterK, method = clusterMethod) => {
     setLoading(true);
+    setErrorMsg('');
     try {
       const res = await runClustering({ n_clusters: k, method });
       if (res?.success) setClusterData(res.data);
     } catch (e) {
-      console.error(e);
+      reportError(e, 'Clustering failed.');
     } finally {
       setLoading(false);
     }
@@ -177,11 +224,12 @@ export default function ModelLab({ mlState, onDatasetChanged }) {
 
   const handleRunCV = async (modelType = cvModel) => {
     setLoading(true);
+    setErrorMsg('');
     try {
       const res = await runEnsembleCV({ n_splits: 5, model_type: modelType });
       if (res?.success) setCvData(res.data);
     } catch (e) {
-      console.error(e);
+      reportError(e, 'Cross-validation failed.');
     } finally {
       setLoading(false);
     }
@@ -245,10 +293,24 @@ export default function ModelLab({ mlState, onDatasetChanged }) {
         </div>
       </div>
 
-      {loading && (
-        <div className="sa-card p-10 text-center text-xs font-semibold text-[#5267F2]">
-          Training live models on {activeDataset}...
+      {errorMsg && (
+        <div className="p-3.5 rounded-2xl bg-[#FCEFEB] border border-[#F8D4CD] text-[#D95344] text-xs font-semibold flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 flex-shrink-0" />
+          <span>{errorMsg}</span>
         </div>
+      )}
+
+      {loading && (
+        <MLProgressLoader
+          title={`Running ML Pipeline on ${activeDataset}...`}
+          subtitle="Training and evaluating scikit-learn models"
+          steps={[
+            'Loading dataset & preprocessing',
+            'Fitting ML model(s)',
+            'Computing evaluation metrics',
+            'Preparing predictions & charts'
+          ]}
+        />
       )}
 
       {/* 0. LIVE TRAINER & RANDOM RUNNER */}
@@ -343,9 +405,14 @@ export default function ModelLab({ mlState, onDatasetChanged }) {
                     <h3 className="text-sm font-bold text-[#1D2433]">
                       Live Model Output ({liveSummary.dataset_name} · Saved in Trained_Models/)
                     </h3>
-                    <span className="text-[11px] font-mono text-[#64748B] truncate max-w-[360px]">
-                      {liveSummary.folder}
-                    </span>
+                    <button
+                      type="button"
+                      onClick={handleDownloadSampleCsv}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#EAF8F1] hover:bg-[#D5F2E3] text-[#289E68] border border-[#CAEDDC] text-[11px] font-bold"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download CSV
+                    </button>
                   </div>
                   <div className="rounded-xl overflow-hidden border border-[#F5E1DC]">
                     <table className="w-full text-left text-xs">

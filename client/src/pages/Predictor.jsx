@@ -5,10 +5,14 @@ import {
   BarChart2,
   CheckCircle2,
   RotateCcw,
-  Save
+  Save,
+  Loader2,
+  AlertCircle,
+  FileDown
 } from 'lucide-react';
 import RiskBadge from '../components/RiskBadge';
-import { makePrediction } from '../services/api';
+import MLProgressLoader from '../components/MLProgressLoader';
+import { makePrediction, downloadFileWithWorkspace } from '../services/api';
 
 const DEFAULT_UCI_INPUTS = {
   school: 'GP', sex: 'F', age: 16, address: 'U', famsize: 'GT3', Pstatus: 'T',
@@ -30,6 +34,8 @@ export default function Predictor({ mlState, onPredictionSaved }) {
   const [recordId, setRecordId] = useState('REC-001');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState(null);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [exportMsg, setExportMsg] = useState('');
 
   // Sync dynamic defaults whenever dataset schema changes
   useEffect(() => {
@@ -68,24 +74,58 @@ export default function Predictor({ mlState, onPredictionSaved }) {
 
   const handlePredict = async (e) => {
     if (e) e.preventDefault();
+    if (loading) return;
     setLoading(true);
+    setErrorMsg('');
+    setExportMsg('');
     try {
+      const sanitizedInputs = { ...inputs };
+      if (!isBuiltin) {
+        dynamicSchema.forEach((f) => {
+          if (f.kind === 'numeric') {
+            const raw = sanitizedInputs[f.name];
+            const num = Number(raw);
+            sanitizedInputs[f.name] = Number.isFinite(num) && raw !== '' && raw !== null && raw !== undefined ? num : f.default;
+          }
+        });
+      }
       const res = await makePrediction({
         mode,
         cohort: activeDataset,
-        student_id: recordId,
-        student_name: recordName,
-        inputs,
+        student_id: recordId.trim() || 'REC-001',
+        student_name: recordName.trim() || 'Sample Record',
+        inputs: sanitizedInputs,
         isCustomDataset: !isBuiltin
       });
       if (res?.success) {
         setResult(res.data);
         if (onPredictionSaved) onPredictionSaved();
+      } else {
+        setErrorMsg(res?.error || 'Prediction failed. Please review your input values and retry.');
       }
     } catch (err) {
-      console.error(err);
+      const serverErr = err.response?.data?.error;
+      const errText =
+        typeof serverErr === 'string'
+          ? serverErr
+          : serverErr && typeof serverErr === 'object'
+          ? Object.values(serverErr).join(' ')
+          : err.code === 'ECONNABORTED'
+          ? 'Prediction timed out while waking the server. Please click Compute again.'
+          : err.message || 'Prediction failed. Please try again.';
+      setErrorMsg(errText);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleQuickCsvExport = async () => {
+    setExportMsg('');
+    try {
+      await downloadFileWithWorkspace('/api/ml/export/history-csv', 'prediction_history.csv');
+      setExportMsg('Downloaded prediction_history.csv');
+    } catch (err) {
+      setErrorMsg(err.response?.data?.error || err.message || 'Could not export CSV log.');
     }
   };
 
@@ -278,19 +318,46 @@ export default function Predictor({ mlState, onPredictionSaved }) {
             </div>
           )}
 
+          {errorMsg && (
+            <div className="p-3 rounded-xl bg-[#FCEFEB] border border-[#F8D4CD] text-[#D95344] text-xs font-semibold flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 flex-shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
           <button
             onClick={handlePredict}
             disabled={loading}
-            className="w-full py-3.5 rounded-xl bg-[#5267F2] hover:bg-[#4356E0] text-white font-bold text-sm transition-all shadow-sm flex items-center justify-center gap-2 disabled:opacity-60"
+            className="w-full py-3.5 rounded-xl bg-[#5267F2] hover:bg-[#4356E0] text-white font-bold text-sm transition-all shadow-sm flex items-center justify-center gap-2 disabled:opacity-75"
           >
-            <Target className="w-4 h-4" />
-            {loading ? 'Running Model Inference...' : `Compute ${targetCol} Prediction & Feature Weights`}
+            {loading ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Predicting {targetCol}... Please wait</span>
+              </>
+            ) : (
+              <>
+                <Target className="w-4 h-4" />
+                <span>Compute {targetCol} Prediction &amp; Feature Weights</span>
+              </>
+            )}
           </button>
         </div>
 
         {/* Result Column */}
         <div className="xl:col-span-5 space-y-5">
-          {result ? (
+          {loading ? (
+            <MLProgressLoader
+              title={`Predicting ${targetCol}...`}
+              subtitle={`Evaluating ${recordName || 'record'} using ${activeDataset} model`}
+              steps={[
+                'Validating input features',
+                'Running preprocessing pipeline',
+                'Predicting outcome & risk score',
+                'Saving record to audit log'
+              ]}
+            />
+          ) : result ? (
             <>
               <div className="sa-card p-5 space-y-4">
                 <div className="flex items-center justify-between">
@@ -366,10 +433,23 @@ export default function Predictor({ mlState, onPredictionSaved }) {
                       );
                     })}
                   </ul>
-                  <div className="flex items-center gap-2 text-[11px] font-semibold text-[#5267F2] pt-1">
-                    <Save className="w-3.5 h-3.5" />
-                    Saved to prediction audit log
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-[#5267F2] pt-1">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Save className="w-3.5 h-3.5" />
+                      Saved to prediction audit log
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleQuickCsvExport}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#EEF0FE] hover:bg-[#DFE4FD] text-[#5267F2] font-bold"
+                    >
+                      <FileDown className="w-3 h-3" />
+                      Export CSV Log
+                    </button>
                   </div>
+                  {exportMsg && (
+                    <p className="text-[11px] text-[#289E68] font-semibold">{exportMsg}</p>
+                  )}
                 </div>
               )}
             </>

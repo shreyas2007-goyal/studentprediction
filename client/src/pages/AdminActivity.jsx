@@ -174,6 +174,21 @@ export default function AdminActivity({ currentUser }) {
           </button>
           <button
             type="button"
+            onClick={async () => {
+              try {
+                await downloadTelemetryCsv('all');
+              } catch (err) {
+                setFeedback({ type: 'error', text: err.response?.data?.error || err.message || 'All-dates CSV export failed.' });
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#EEF0FE] hover:bg-[#DFE4FD] border border-[#D4DBFD] text-xs font-bold text-[#5267F2]"
+            title="Download visitor and activity logs across all dates"
+          >
+            <Download className="w-3.5 h-3.5" />
+            All Dates CSV
+          </button>
+          <button
+            type="button"
             onClick={handleSendDigest}
             disabled={sendingDigest}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#5267F2] hover:bg-[#4356E0] text-white text-xs font-bold shadow-sm disabled:opacity-60"

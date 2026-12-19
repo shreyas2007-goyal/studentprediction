@@ -32,8 +32,8 @@ def format_grade(val: float) -> str:
 
 
 def df_to_csv_bytes(df: pd.DataFrame) -> bytes:
-    """Converts a pandas DataFrame to UTF-8 CSV bytes."""
-    return df.to_csv(index=False).encode("utf-8")
+    """Converts a pandas DataFrame to UTF-8 BOM CSV bytes for clean Excel compatibility."""
+    return df.to_csv(index=False).encode("utf-8-sig")
 
 
 def df_to_excel_bytes(dfs: Dict[str, pd.DataFrame]) -> bytes:

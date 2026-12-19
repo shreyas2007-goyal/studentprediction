@@ -348,6 +348,107 @@ def parse_uploaded_file(
     return df, extra_meta
 
 
+INVALID_STUDENT_DATASET_MSG = "The dataset you are trying to upload is not valid. Upload a valid dataset."
+
+_STUDENT_OUTCOME_TOKENS = {
+    "g1", "g2", "g3", "grade", "grades", "gradeclass", "gpa", "cgpa", "sgpa",
+    "mark", "marks", "score", "scores", "exam", "exams", "test", "tests", "quiz",
+    "midterm", "final", "result", "results", "pass", "passed", "fail", "failed",
+    "percentage", "percent", "pct", "rank", "performance", "math", "maths",
+    "mathematics", "physics", "chemistry", "biology", "english", "portuguese",
+    "science", "history", "reading", "writing", "economics", "hindi", "computer",
+    "assignment", "homework", "coursework", "subject", "subjects", "total",
+    "raisedhands", "visitedresources", "visittedresources", "discussion",
+    "announcementsview", "announcement",
+}
+
+_STUDENT_CONTEXT_TOKENS = {
+    "student", "students", "pupil", "scholar", "learner", "roll", "rollno",
+    "enroll", "enrollment", "admission", "semester", "sem", "batch", "cohort",
+    "section", "sectionid", "gradeid", "stageid", "academic", "school", "college",
+    "university", "campus", "classroom", "teacher", "tutor", "tutoring", "faculty",
+    "study", "studied", "studytime", "studyhours", "hoursstudied", "hours",
+    "attendance", "absent", "absences", "absence", "tardy", "failure", "failures",
+    "backlog", "backlogs", "arrears", "credits", "extracurricular", "schoolsup",
+    "famsup", "parental", "parent", "medu", "fedu", "mjob", "fjob", "famrel",
+    "sleep", "motivation", "peer", "curriculum", "syllabus", "lecture", "lab",
+    "practical", "theory", "internal", "external", "viva", "thesis", "dropout",
+    "graduate", "graduation", "major", "branch", "degree", "course", "courses",
+    "education", "educat", "learning", "lms", "preparation", "prep", "topic",
+    "class", "att", "habits", "habit", "parentansweringsurvey",
+    "parentschoolsatisfaction", "studentabsencedays", "sample", "question", "papers",
+    "practiced", "nursery", "higher",
+}
+
+_NON_STUDENT_DOMAIN_TOKENS = {
+    "revenue", "profit", "sales", "invoice", "sku", "unitprice", "discount",
+    "shipping", "retail", "ecommerce", "order", "orderid", "customer", "product",
+    "loan", "mortgage", "credit", "ticker", "stock", "dividend", "crypto",
+    "bitcoin", "forex", "balance", "currency", "transaction", "merchant",
+    "bedroom", "bedrooms", "bathroom", "bathrooms", "sqft", "lotarea", "property",
+    "rent", "house", "housing", "realty", "zillow", "zipcode",
+    "temperature", "humidity", "rainfall", "wind", "windspeed", "dew", "forecast",
+    "precipitation", "weather", "barometer", "celsius", "fahrenheit",
+    "blood", "insulin", "cholesterol", "glucose", "tumor", "diagnosis", "symptom",
+    "heart", "patient", "dosage", "clinic", "hospital", "disease", "bmi",
+    "salary", "payroll", "employee", "compensation", "attrition", "overtime",
+    "mileage", "horsepower", "engine", "mpg", "chassis", "transmission", "vin",
+    "imdb", "boxoffice", "director", "movie", "genre", "episode",
+}
+
+
+def _tokenize_col_name(raw_col: str) -> List[str]:
+    """Splits column names on separators and camelCase boundaries into lowercase tokens."""
+    expanded = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", str(raw_col or ""))
+    tokens = re.findall(r"[a-z0-9]+", expanded.lower())
+    joined = "".join(tokens)
+    out = list(tokens)
+    if joined and joined not in out:
+        out.append(joined)
+    return out
+
+
+def validate_student_performance_dataset(df: pd.DataFrame, filename: str = "") -> None:
+    """
+    Validates that an uploaded tabular dataset genuinely represents student academic
+    performance / marks prediction data. Rejects unrelated domains with ValueError.
+    """
+    if df is None or df.empty or df.shape[1] < 2:
+        raise ValueError(INVALID_STUDENT_DATASET_MSG)
+
+    # Require at least one numerical column (scores, grades, hours, attendance, etc.)
+    num_cols = df.select_dtypes(include=["number"]).columns.tolist()
+    if not num_cols:
+        raise ValueError(INVALID_STUDENT_DATASET_MSG)
+
+    outcome_hits = set()
+    context_hits = set()
+    non_student_hits = set()
+
+    for col in df.columns:
+        toks = set(_tokenize_col_name(str(col)))
+        # Exact compact phrases (e.g. "credit_score", "student_id", "unit_price")
+        col_low = re.sub(r"[^a-z0-9]+", "", str(col).lower())
+        if col_low in {"creditscore", "moviescore", "customerscore", "riskscore", "houseprice", "unitprice", "boxoffice"}:
+            non_student_hits.add(col_low)
+            continue
+        outcome_hits.update(toks & _STUDENT_OUTCOME_TOKENS)
+        context_hits.update(toks & _STUDENT_CONTEXT_TOKENS)
+        non_student_hits.update(toks & _NON_STUDENT_DOMAIN_TOKENS)
+
+    # Also treat exact 'class' values like L/M/H or Pass/Fail as student context if paired with student cols
+    # Strong disqualifier: clearly finance/sales/weather/medical/real-estate/HR dataset
+    student_anchor_count = len(outcome_hits | context_hits)
+    if len(non_student_hits) >= 2 and student_anchor_count < 3:
+        raise ValueError(INVALID_STUDENT_DATASET_MSG)
+    # Require either >= 1 outcome/marks column OR >= 2 strong student/academic columns
+    if len(outcome_hits) == 0 and len(context_hits) < 2:
+        raise ValueError(INVALID_STUDENT_DATASET_MSG)
+    # Prevent generic single-word overlaps like "class" or "total" from passing alone (e.g. "total,price" or "item,total")
+    if len(outcome_hits | context_hits) == 1 and ("total" in outcome_hits or "rank" in outcome_hits or "class" in context_hits):
+        raise ValueError(INVALID_STUDENT_DATASET_MSG)
+
+
 def infer_default_target_config(df: pd.DataFrame) -> Dict[str, Any]:
     """Automatically selects the target column, classification cutoff, and leakage exclusions."""
     cols = list(df.columns)
