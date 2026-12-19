@@ -396,6 +396,11 @@ export default function App() {
             )}
           </main>
         </div>
+        <footer className="pt-4 pb-2 text-center select-none pointer-events-none">
+          <p className="text-xs italic tracking-wide text-[#8A94A6]/80 font-medium">
+            Made with ❤️ by Shreyas Goyal
+          </p>
+        </footer>
       </div>
 
       <ProfileModal
