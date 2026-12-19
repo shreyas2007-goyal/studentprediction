@@ -435,6 +435,10 @@ async def sync_workspace_dataset(payload: Dict[str, Any]):
     df, _ = parse_uploaded_file(payload.get("filename") or "dataset.csv", csv_text.encode("utf-8"))
     is_preset_id = ds_id in ("Mathematics", "Portuguese") or ds_id.startswith("kaggle_")
     if not is_preset_id:
+        try:
+            validate_student_performance_dataset(df)
+        except ValueError as exc:
+            return JSONResponse(status_code=400, content={"status": "error", "message": str(exc)})
         entry = register_uploaded_dataset(
             name=payload.get("name") or ds_id,
             filename=payload.get("filename") or f"{ds_id}.csv",

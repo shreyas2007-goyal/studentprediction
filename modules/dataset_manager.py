@@ -351,33 +351,47 @@ def parse_uploaded_file(
 INVALID_STUDENT_DATASET_MSG = "The dataset you are trying to upload is not valid. Upload a valid dataset."
 
 _STUDENT_OUTCOME_TOKENS = {
-    "g1", "g2", "g3", "grade", "grades", "gradeclass", "gpa", "cgpa", "sgpa",
-    "mark", "marks", "score", "scores", "exam", "exams", "test", "tests", "quiz",
-    "midterm", "final", "result", "results", "pass", "passed", "fail", "failed",
-    "percentage", "percent", "pct", "rank", "performance", "math", "maths",
-    "mathematics", "physics", "chemistry", "biology", "english", "portuguese",
-    "science", "history", "reading", "writing", "economics", "hindi", "computer",
-    "assignment", "homework", "coursework", "subject", "subjects", "total",
+    "g1", "g2", "g3", "grade", "grades", "gradeclass", "gradeid", "finalgrade",
+    "gpa", "cgpa", "sgpa", "gradepoint", "lettergrade",
+    "mark", "marks", "score", "scores", "examscore", "totalscore", "prevscore",
+    "previousscores", "exam", "exams", "test", "tests", "quiz", "mock",
+    "midterm", "midsem", "endsem", "sessional", "final", "result", "results",
+    "pass", "passed", "fail", "failed", "reappear", "supplementary", "compartment",
+    "obt", "obtain", "obtained", "merit", "distinction", "division", "div",
+    "percentage", "percent", "pct", "percentile", "rank", "performance",
+    "math", "maths", "mathematics", "physics", "chemistry", "biology", "english",
+    "portuguese", "science", "history", "geography", "civics", "sociology",
+    "psychology", "reading", "writing", "economics", "accountancy", "calculus",
+    "algebra", "statistics", "programming", "literature", "hindi", "sanskrit",
+    "urdu", "french", "spanish", "german", "computer",
+    "assignment", "homework", "coursework", "subject", "subjects", "sub", "subj",
+    "total", "sat", "act", "gre", "ielts", "toefl", "jee", "neet",
     "raisedhands", "visitedresources", "visittedresources", "discussion",
     "announcementsview", "announcement",
 }
 
 _STUDENT_CONTEXT_TOKENS = {
-    "student", "students", "pupil", "scholar", "learner", "roll", "rollno",
-    "enroll", "enrollment", "admission", "semester", "sem", "batch", "cohort",
-    "section", "sectionid", "gradeid", "stageid", "academic", "school", "college",
-    "university", "campus", "classroom", "teacher", "tutor", "tutoring", "faculty",
-    "study", "studied", "studytime", "studyhours", "hoursstudied", "hours",
-    "attendance", "absent", "absences", "absence", "tardy", "failure", "failures",
-    "backlog", "backlogs", "arrears", "credits", "extracurricular", "schoolsup",
-    "famsup", "parental", "parent", "medu", "fedu", "mjob", "fjob", "famrel",
-    "sleep", "motivation", "peer", "curriculum", "syllabus", "lecture", "lab",
-    "practical", "theory", "internal", "external", "viva", "thesis", "dropout",
-    "graduate", "graduation", "major", "branch", "degree", "course", "courses",
-    "education", "educat", "learning", "lms", "preparation", "prep", "topic",
-    "class", "att", "habits", "habit", "parentansweringsurvey",
-    "parentschoolsatisfaction", "studentabsencedays", "sample", "question", "papers",
-    "practiced", "nursery", "higher",
+    "student", "students", "pupil", "scholar", "learner", "roll", "rollno", "rno",
+    "sno", "enroll", "enrollment", "enrolled", "admission", "semester", "sem",
+    "term", "trimester", "batch", "cohort", "section", "sectionid", "stageid",
+    "academic", "acad", "school", "sch", "college", "university", "uni", "campus",
+    "classroom", "teacher", "tutor", "tutoring", "coaching", "tuition", "faculty",
+    "study", "studied", "studytime", "studyhours", "hoursstudied", "hours", "hrs",
+    "attendance", "attend", "att", "absent", "absences", "absence", "present",
+    "bunked", "tardy", "failure", "failures", "backlog", "backlogs", "arrears",
+    "credits", "credit", "extracurricular", "extracurricularparticipation",
+    "schoolsup", "famsup", "parental", "parent", "parentaleducationlevel",
+    "medu", "fedu", "mjob", "fjob", "famrel", "sleep", "sleephours", "screentime",
+    "motivation", "peer", "mentalhealth", "exercisefrequency", "dietquality",
+    "parttimejob", "internetquality", "scholarship", "hostel", "library",
+    "curriculum", "curricular", "curricularunits", "approved", "evaluations",
+    "syllabus", "lecture", "lab", "practical", "theory", "internal", "external",
+    "viva", "thesis", "dropout", "graduate", "graduation", "major", "branch",
+    "degree", "course", "courses", "education", "educat", "edu", "qual",
+    "learning", "lms", "preparation", "prep", "testprep", "topic", "class",
+    "habits", "habit", "parentansweringsurvey", "parentschoolsatisfaction",
+    "studentabsencedays", "sample", "question", "papers", "practiced", "nursery",
+    "higher", "board", "cbse", "icse", "iq",
 }
 
 _NON_STUDENT_DOMAIN_TOKENS = {
@@ -396,23 +410,168 @@ _NON_STUDENT_DOMAIN_TOKENS = {
     "imdb", "boxoffice", "director", "movie", "genre", "episode",
 }
 
+_NON_STUDENT_COMPACT_COLS = {
+    "creditscore", "moviescore", "customerscore", "riskscore", "houseprice",
+    "unitprice", "boxoffice", "orderamount", "totalamount", "salesamount",
+    "totalprice", "saleprice", "netsales", "grosssales", "totalrevenue",
+    "airquality", "heartrate", "bloodpressure", "testcase", "responsetime",
+}
+
+_STEM_STRIP_MIN_LEN = 3
+
+_VAL_PASS_FAIL_TERMS = {
+    "pass", "fail", "passed", "failed", "promoted", "detained", "reappear",
+    "compartment", "supplementary", "merit", "distinction",
+    "first class", "second class", "third class",
+    "first division", "second division", "third division",
+}
+
+_VAL_EDU_LEVEL_TERMS = {
+    "high school", "some high school", "some college",
+    "associate's degree", "associates degree",
+    "bachelor's degree", "bachelors degree",
+    "master's degree", "masters degree",
+    "btech", "b.tech", "bca", "mca", "bba", "mba",
+    "bsc", "b.sc", "msc", "m.sc", "b.a", "m.a", "b.com", "m.com",
+    "phd", "ph.d", "undergraduate", "postgraduate", "diploma",
+    "secondary", "higher secondary", "primary", "matric", "intermediate",
+    "freshman", "sophomore", "junior", "senior", "cbse", "icse",
+}
+
+_VAL_SUBJECT_TERMS = {
+    "mathematics", "maths", "math", "physics", "chemistry", "biology",
+    "english", "portuguese", "computer science", "computer", "history",
+    "geography", "economics", "science", "hindi", "sanskrit", "accountancy",
+    "calculus", "algebra", "statistics", "programming", "literature",
+    "civics", "sociology", "psychology", "french", "spanish", "german",
+}
+
+_VAL_ENROLLMENT_TERMS = {
+    "dropout", "enrolled", "graduate", "graduated", "withdrawn",
+    "expelled", "probation", "honors", "deans list", "dean's list",
+}
+
+_VAL_LETTER_GRADES = {
+    "a+", "a", "a-", "b+", "b", "b-", "c+", "c", "c-",
+    "d+", "d", "d-", "e", "f", "o", "a1", "a2", "b1", "b2", "c1", "c2", "d1", "d2",
+}
+
+_VAL_CURRENCY_RE = re.compile(r"^\s*[\$\u20ac\u00a3\u20b9]\s*\d|^\s*(?:usd|eur|gbp|inr|jpy)\b", re.IGNORECASE)
+_VAL_WEATHER_TERMS = {"sunny", "rainy", "cloudy", "overcast", "thunderstorm", "drizzle", "snowy", "foggy", "humid", "partly cloudy"}
+_VAL_MOVIE_GENRES = {"action", "comedy", "thriller", "horror", "sci-fi", "romance", "animation", "documentary", "adventure", "fantasy", "drama"}
+_VAL_MEDICAL_TERMS = {"benign", "malignant", "diabetic", "non-diabetic", "hypertension", "anemia", "asthma", "pneumonia"}
+_VAL_RETAIL_TERMS = {"electronics", "furniture", "office supplies", "apparel", "groceries", "appliances", "footwear", "beverages"}
+_VAL_QA_TERMS = {"timeout", "assertionerror", "endpoint", "http", "smoke test", "unit test", "stacktrace", "500", "404"}
+
 
 def _tokenize_col_name(raw_col: str) -> List[str]:
     """Splits column names on separators and camelCase boundaries into lowercase tokens."""
     expanded = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", str(raw_col or ""))
     tokens = re.findall(r"[a-z0-9]+", expanded.lower())
-    joined = "".join(tokens)
     out = list(tokens)
+    for tok in tokens:
+        stem = re.sub(r"\d+$", "", tok)
+        if stem and stem != tok and len(stem) >= _STEM_STRIP_MIN_LEN and stem not in out:
+            out.append(stem)
+    joined = "".join(tokens)
     if joined and joined not in out:
         out.append(joined)
     return out
 
 
+def _has_score_like_numeric(df: pd.DataFrame, num_cols: List[str]) -> bool:
+    """Returns True if at least one non-ID numeric column resembles exam scores/marks/GPA."""
+    sample = df.head(500)
+    for col in num_cols:
+        s = pd.to_numeric(sample[col], errors="coerce").dropna()
+        if len(s) < 3 or s.nunique() < 2:
+            continue
+        # Ignore simple sequential integer IDs (e.g., 1,2,3.. or 101,102,103..)
+        if (s == s.round()).all():
+            diffs = s.diff().dropna()
+            if len(diffs) >= 2 and (diffs == 1).all():
+                continue
+        if float(s.min()) >= 0.0 and float(s.max()) <= 1000.0:
+            return True
+    return False
+
+
+def _inspect_cell_value_signals(df: pd.DataFrame, has_score_numeric: bool) -> Tuple[set, set]:
+    """
+    Inspects actual row values inside the loaded DataFrame so renamed files or
+    abbreviated/generic column headers are classified by their data content.
+    """
+    sample = df.head(500)
+    student_val_signals = set()
+    non_student_val_signals = set()
+
+    for col in sample.columns:
+        if pd.api.types.is_numeric_dtype(sample[col]):
+            continue
+        raw_vals = sample[col].dropna().astype(str).str.strip()
+        raw_vals = raw_vals[raw_vals != ""]
+        if len(raw_vals) < 3:
+            continue
+        low_vals = raw_vals.str.lower()
+        uniq = set(low_vals.unique())
+        n_total = len(low_vals)
+
+        # Non-student domain value detectors
+        if low_vals.apply(lambda v: bool(_VAL_CURRENCY_RE.search(v))).mean() >= 0.4:
+            non_student_val_signals.add("currency_values")
+        if len(uniq & _VAL_WEATHER_TERMS) >= 2 and low_vals.isin(_VAL_WEATHER_TERMS).mean() >= 0.5:
+            non_student_val_signals.add("weather_values")
+        if len(uniq & _VAL_MOVIE_GENRES) >= 3 and low_vals.isin(_VAL_MOVIE_GENRES).mean() >= 0.5:
+            non_student_val_signals.add("movie_values")
+        if len(uniq & _VAL_MEDICAL_TERMS) >= 2 and low_vals.isin(_VAL_MEDICAL_TERMS).mean() >= 0.5:
+            non_student_val_signals.add("medical_values")
+        if len(uniq & _VAL_RETAIL_TERMS) >= 2 and low_vals.isin(_VAL_RETAIL_TERMS).mean() >= 0.5:
+            non_student_val_signals.add("retail_values")
+        if len(uniq & _VAL_QA_TERMS) >= 2:
+            non_student_val_signals.add("qa_values")
+
+        # Student / academic value detectors
+        if len(uniq & _VAL_PASS_FAIL_TERMS) >= 2 and low_vals.isin(_VAL_PASS_FAIL_TERMS).mean() >= 0.6:
+            student_val_signals.add("pass_fail_values")
+        if len(uniq & _VAL_EDU_LEVEL_TERMS) >= 2 and low_vals.isin(_VAL_EDU_LEVEL_TERMS).mean() >= 0.5:
+            student_val_signals.add("edu_level_values")
+        if len(uniq & _VAL_SUBJECT_TERMS) >= 2 and low_vals.isin(_VAL_SUBJECT_TERMS).mean() >= 0.5:
+            student_val_signals.add("subject_values")
+        if len(uniq & _VAL_ENROLLMENT_TERMS) >= 2 and low_vals.isin(_VAL_ENROLLMENT_TERMS).mean() >= 0.6:
+            student_val_signals.add("enrollment_values")
+
+        # Letter grades (avoid confusing clothing sizes S/M/L/XL or L/M/H tiers)
+        if n_total >= 5 and len(uniq) >= 3 and low_vals.isin(_VAL_LETTER_GRADES).mean() >= 0.85:
+            has_grade_shape = (
+                "f" in uniq
+                or "d" in uniq
+                or any("+" in u or "-" in u for u in uniq)
+                or len(uniq) >= 4
+            )
+            if has_grade_shape:
+                student_val_signals.add("letter_grade_values")
+
+        # Kaggle StudentsPerformance test-prep / meal tier pairs when numeric scores exist
+        if has_score_numeric and uniq and uniq <= {"free/reduced", "standard"} and len(uniq) == 2:
+            student_val_signals.add("school_meal_values")
+        if has_score_numeric and uniq and uniq <= {"completed", "none"} and len(uniq) == 2:
+            student_val_signals.add("test_prep_values")
+
+    # Avoid accepting software QA pass/fail logs as student results
+    if "qa_values" in non_student_val_signals:
+        student_val_signals.discard("pass_fail_values")
+
+    return student_val_signals, non_student_val_signals
+
+
 def validate_student_performance_dataset(df: pd.DataFrame, filename: str = "") -> None:
     """
-    Validates that an uploaded tabular dataset genuinely represents student academic
-    performance / marks prediction data. Rejects unrelated domains with ValueError.
+    Validates strictly from the loaded DataFrame contents (column headers AND actual
+    row values) that the dataset represents student academic performance / marks
+    prediction data. The filename is deliberately ignored so renamed student datasets
+    are accepted and renamed non-student datasets are rejected.
     """
+    del filename  # Never decide validity from filename alone
     if df is None or df.empty or df.shape[1] < 2:
         raise ValueError(INVALID_STUDENT_DATASET_MSG)
 
@@ -427,26 +586,51 @@ def validate_student_performance_dataset(df: pd.DataFrame, filename: str = "") -
 
     for col in df.columns:
         toks = set(_tokenize_col_name(str(col)))
-        # Exact compact phrases (e.g. "credit_score", "student_id", "unit_price")
         col_low = re.sub(r"[^a-z0-9]+", "", str(col).lower())
-        if col_low in {"creditscore", "moviescore", "customerscore", "riskscore", "houseprice", "unitprice", "boxoffice"}:
+        if col_low in _NON_STUDENT_COMPACT_COLS:
             non_student_hits.add(col_low)
             continue
         outcome_hits.update(toks & _STUDENT_OUTCOME_TOKENS)
         context_hits.update(toks & _STUDENT_CONTEXT_TOKENS)
         non_student_hits.update(toks & _NON_STUDENT_DOMAIN_TOKENS)
 
-    # Also treat exact 'class' values like L/M/H or Pass/Fail as student context if paired with student cols
-    # Strong disqualifier: clearly finance/sales/weather/medical/real-estate/HR dataset
-    student_anchor_count = len(outcome_hits | context_hits)
-    if len(non_student_hits) >= 2 and student_anchor_count < 3:
+    has_score_numeric = _has_score_like_numeric(df, num_cols)
+    val_student_hits, val_non_student_hits = _inspect_cell_value_signals(df, has_score_numeric)
+
+    header_student_hits = outcome_hits | context_hits
+    total_student_signals = len(header_student_hits) + len(val_student_hits)
+    total_non_student_signals = len(non_student_hits) + len(val_non_student_hits)
+
+    # Strong disqualifier: clearly unrelated domain in headers and/or row values
+    if total_non_student_signals >= 2 and total_student_signals < 3:
         raise ValueError(INVALID_STUDENT_DATASET_MSG)
-    # Require either >= 1 outcome/marks column OR >= 2 strong student/academic columns
-    if len(outcome_hits) == 0 and len(context_hits) < 2:
+    if val_non_student_hits and len(header_student_hits) == 0 and len(val_student_hits) < 2:
         raise ValueError(INVALID_STUDENT_DATASET_MSG)
-    # Prevent generic single-word overlaps like "class" or "total" from passing alone (e.g. "total,price" or "item,total")
-    if len(outcome_hits | context_hits) == 1 and ("total" in outcome_hits or "rank" in outcome_hits or "class" in context_hits):
-        raise ValueError(INVALID_STUDENT_DATASET_MSG)
+
+    # Strong header acceptance (existing rule)
+    header_generic_only = (
+        len(header_student_hits) == 1
+        and ("total" in outcome_hits or "rank" in outcome_hits or "class" in context_hits)
+    )
+    if (len(outcome_hits) >= 1 or len(context_hits) >= 2) and not header_generic_only:
+        return
+
+    # Content/row-value acceptance (for renamed files with generic/abbreviated headers)
+    strong_val_signals = val_student_hits & {
+        "pass_fail_values",
+        "enrollment_values",
+        "edu_level_values",
+        "subject_values",
+        "letter_grade_values",
+    }
+    if len(val_student_hits) >= 2:
+        return
+    if val_student_hits and len(header_student_hits) >= 1:
+        return
+    if strong_val_signals and has_score_numeric:
+        return
+
+    raise ValueError(INVALID_STUDENT_DATASET_MSG)
 
 
 def infer_default_target_config(df: pd.DataFrame) -> Dict[str, Any]:

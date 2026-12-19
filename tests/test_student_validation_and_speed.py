@@ -85,6 +85,111 @@ def test_non_student_datasets_rejected_with_exact_alert(fname, header, sample_ro
     assert res.json().get("error") == INVALID_STUDENT_DATASET_MSG
 
 
+@pytest.mark.parametrize("renamed_fname,csv_body", [
+    # Student CSV renamed to misleading non-student filename (must ACCEPT from content)
+    (
+        "sales_2026_final.csv",
+        "\n".join(["study_hours,attendance,prev_score,final_score"] + [f"{(i % 6) + 1},{70 + i},{60 + i},{65 + i}" for i in range(15)]),
+    ),
+    # Real Kaggle-style column abbreviations renamed to unrelated filename
+    (
+        "weather_report.csv",
+        "\n".join(["sub1,sub2,sub3,sem1"] + [f"{70 + i},{65 + i},{80 - i},{75}" for i in range(15)]),
+    ),
+    # Generic headers (c1,c2,c3,c4) with Pass/Fail + score values inside rows
+    (
+        "random_xyz.csv",
+        "\n".join(["c1,c2,c3,c4"] + [f"{100 + i},{35 + i * 4},{30 + i * 4},{'Fail' if i < 6 else 'Pass'}" for i in range(15)]),
+    ),
+    # Generic headers with academic letter grades (A+, B, C, D, F) inside rows
+    (
+        "invoice_dump.csv",
+        "\n".join(["id,v1,v2,cat"] + [f"{i + 1},{40 + i * 4},{35 + i * 4},{['F', 'D', 'C', 'B', 'A+'][i % 5]}" for i in range(15)]),
+    ),
+    # Generic headers with academic degree levels & subject names inside rows
+    (
+        "myfile_001.csv",
+        "\n".join(["a,b,c,d"] + [f"{i + 1},{['Mathematics', 'Physics', 'Chemistry'][i % 3]},{['B.Tech', 'BCA', 'MBA'][i % 3]},{55 + i * 2}" for i in range(15)]),
+    ),
+    # Generic headers with Dropout/Graduate/Enrolled status values
+    (
+        "temp_export.csv",
+        "\n".join(["x1,x2,x3,label"] + [f"{i + 1},{50 + i * 2},{60 + i},{['Dropout', 'Enrolled', 'Graduate'][i % 3]}" for i in range(15)]),
+    ),
+])
+def test_renamed_student_datasets_accepted_by_csv_content(renamed_fname, csv_body):
+    tok = _mint_user("val_u2", "valu2@gmail.com")
+    client = TestClient(vercel_api)
+    res = client.post(
+        "/api/ml/dataset/upload",
+        headers={"Authorization": f"Bearer {tok}", "X-Workspace-Id": "ws_val_renamed"},
+        files={"file": (renamed_fname, csv_body.encode("utf-8"), "text/csv")},
+    )
+    assert res.status_code == 200, f"{renamed_fname} should be accepted from CSV content, got {res.status_code}: {res.text}"
+    assert res.json().get("success") is True
+
+
+@pytest.mark.parametrize("misleading_fname,csv_body", [
+    # Non-student sales data disguised with student filename
+    (
+        "student_performance.csv",
+        "\n".join(["order_id,product,customer,unit_price,quantity,revenue,profit"] + [f"{i},Widget,Alice,19.5,3,58.5,12.0" for i in range(15)]),
+    ),
+    # Generic headers hiding currency sales values
+    (
+        "final_marks.csv",
+        "\n".join(["c1,c2,c3,c4"] + [f"{i},Widget,$19.50,{10 + i}" for i in range(15)]),
+    ),
+    # Generic headers hiding weather values
+    (
+        "exam_scores_2026.csv",
+        "\n".join(["c1,c2,c3,c4"] + [f"{i},{['Sunny', 'Rainy', 'Cloudy'][i % 3]},{22 + i},65" for i in range(15)]),
+    ),
+    # Generic headers hiding medical diagnoses
+    (
+        "student_grades.csv",
+        "\n".join(["a,b,c,d"] + [f"{i},{['Benign', 'Malignant'][i % 2]},{120 + i},{80 + i}" for i in range(15)]),
+    ),
+    # Generic headers hiding movie genres
+    (
+        "academic_data.csv",
+        "\n".join(["a,b,c,d"] + [f"{i},{['Action', 'Comedy', 'Thriller', 'Drama'][i % 4]},{100 + i},{250 + i}" for i in range(15)]),
+    ),
+    # Software QA Pass/Fail logs must NOT pass as student marks
+    (
+        "student_results.csv",
+        "\n".join(["a,b,c,d"] + [f"{i},{['timeout', 'endpoint', '500'][i % 3]},{200 + i},{'Pass' if i % 2 == 0 else 'Fail'}" for i in range(15)]),
+    ),
+])
+def test_disguised_non_student_datasets_rejected_by_csv_content(misleading_fname, csv_body):
+    tok = _mint_user("val_u3", "valu3@gmail.com")
+    client = TestClient(vercel_api)
+    res = client.post(
+        "/api/ml/dataset/upload",
+        headers={"Authorization": f"Bearer {tok}", "X-Workspace-Id": "ws_val_disguised"},
+        files={"file": (misleading_fname, csv_body.encode("utf-8"), "text/csv")},
+    )
+    assert res.status_code == 400, f"{misleading_fname} should be rejected from CSV content, got {res.status_code}: {res.text}"
+    assert res.json().get("error") == INVALID_STUDENT_DATASET_MSG
+
+
+def test_workspace_sync_also_rejects_non_student_custom_csv():
+    tok = _mint_user("val_u4", "valu4@gmail.com")
+    client = TestClient(vercel_api)
+    csv_text = "\n".join(["order_id,product,revenue,profit"] + [f"{i},Widget,58.5,12.0" for i in range(15)])
+    res = client.post(
+        "/api/ml/workspace/sync",
+        headers={"Authorization": f"Bearer {tok}", "X-Workspace-Id": "ws_val_sync"},
+        json={
+            "dataset_id": "custom_evil_sales",
+            "filename": "student_marks.csv",
+            "csv_text": csv_text,
+        },
+    )
+    assert res.status_code == 400, f"Expected 400 from sync, got {res.status_code}: {res.text}"
+    assert res.json().get("error") == INVALID_STUDENT_DATASET_MSG
+
+
 def test_csv_exports_utf8_bom_and_telemetry_all_dates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     db_dir = tmp_path / "database"
     db_dir.mkdir(parents=True, exist_ok=True)
