@@ -98,7 +98,7 @@ export default function TopBar({
           >
             {datasetsCatalog.map(ds => (
               <option key={ds.id} value={ds.id}>
-                {ds.name} ({ds.rows}) {ds.is_trained ? '✓' : ''}
+                {ds.name}{ds.is_trained ? ' ✓' : ''}
               </option>
             ))}
           </select>

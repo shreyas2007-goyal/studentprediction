@@ -229,13 +229,14 @@ export default function Dashboard({
                   key={ds.id}
                   type="button"
                   onClick={() => onDatasetSwitch && onDatasetSwitch(ds.id)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
+                  title={ds.rows ? `${ds.name} — ${Number(ds.rows).toLocaleString()} rows` : ds.name}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors whitespace-nowrap max-w-full truncate ${
                     active
                       ? 'bg-[#5267F2] text-white shadow-xs'
                       : 'bg-[#F4F6FA] hover:bg-[#EEF0FE] text-[#525E75]'
                   }`}
                 >
-                  {ds.name} ({ds.rows})
+                  {ds.name}
                 </button>
               );
             })}
