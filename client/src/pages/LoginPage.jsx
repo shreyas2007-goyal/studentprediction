@@ -1067,8 +1067,8 @@ export default function LoginPage({ onLoginSuccess }) {
           </div>
         </div>
       )}
-      <footer className="relative z-10 py-3 text-center select-none pointer-events-none">
-        <p className="text-xs italic tracking-wide text-slate-300/60 font-medium">
+      <footer className="fixed bottom-0 inset-x-0 z-20 py-2 text-center select-none pointer-events-none bg-gradient-to-t from-[#090e1a]/75 to-transparent">
+        <p className="text-xs italic tracking-wide text-slate-300/65 font-medium">
           Made with ❤️ by Shreyas Goyal
         </p>
       </footer>

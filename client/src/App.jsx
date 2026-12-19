@@ -236,8 +236,13 @@ export default function App() {
 
   if (!authChecked) {
     return (
-      <div className="min-h-screen bg-[#0b1426] flex items-center justify-center text-white text-sm font-semibold">
-        Loading Portal...
+      <div className="min-h-screen bg-[#0b1426] flex flex-col items-center justify-center text-white text-sm font-semibold relative">
+        <span>Loading Portal...</span>
+        <footer className="fixed bottom-0 inset-x-0 z-20 py-2 text-center select-none pointer-events-none">
+          <p className="text-xs italic tracking-wide text-slate-300/65 font-medium">
+            Made with ❤️ by Shreyas Goyal
+          </p>
+        </footer>
       </div>
     );
   }
@@ -254,7 +259,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#F4F6FA] text-[#1D2433] overflow-x-hidden">
-      <div className="max-w-[1440px] mx-auto px-2.5 sm:px-4 lg:px-5 pt-2.5 sm:pt-3.5 pb-6 space-y-3 sm:space-y-4">
+      <div className="max-w-[1440px] mx-auto px-2.5 sm:px-4 lg:px-5 pt-2.5 sm:pt-3.5 pb-12 space-y-3 sm:space-y-4">
         {/* Full-width Sticky Header across Mobile, Tablet, Laptop & Desktop */}
         <div className="sticky top-2 z-30">
           <TopBar
@@ -396,12 +401,13 @@ export default function App() {
             )}
           </main>
         </div>
-        <footer className="pt-4 pb-2 text-center select-none pointer-events-none">
-          <p className="text-xs italic tracking-wide text-[#8A94A6]/80 font-medium">
-            Made with ❤️ by Shreyas Goyal
-          </p>
-        </footer>
       </div>
+
+      <footer className="fixed bottom-0 inset-x-0 z-20 py-1.5 text-center select-none pointer-events-none bg-gradient-to-t from-[#F4F6FA]/95 via-[#F4F6FA]/70 to-transparent">
+        <p className="text-xs italic tracking-wide text-[#64748B]/80 font-medium">
+          Made with ❤️ by Shreyas Goyal
+        </p>
+      </footer>
 
       <ProfileModal
         isOpen={profileModalOpen}
